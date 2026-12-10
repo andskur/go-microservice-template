@@ -36,7 +36,7 @@ func Logger() func(http.Handler) http.Handler {
 
 			// Log request details
 			duration := time.Since(start)
-			logger.Log().Infof(
+			logger.FromContext(r.Context()).Infof(
 				"HTTP %s %s %d %s",
 				r.Method,
 				r.RequestURI,

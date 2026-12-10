@@ -835,6 +835,15 @@ Set these under Settings → Secrets and variables → Actions, on the repositor
   log.Infof("starting service", "env=%s", cfg.Env)
   log.Errorf("failed to start: %v", err)
   ```
+- Configuration (applied right after config is loaded, before any module starts):
+
+  | Key | Env | Default | Description |
+  |---|---|---|---|
+  | `log.format` | `LOG_FORMAT` | `text` | `text` (human-readable, stderr) or `json` (one object per line on stdout, for Loki and other shippers). |
+  | `log.level` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`. Unknown values fail startup with a clear error. |
+
+- JSON lines carry `time`, `level`, `msg`, plus `service` and `version` (from `pkg/version`). No personal data is added by default.
+- Request-scoped logging: `logger.FromContext(ctx)` returns an entry bound to `ctx`. Fields from extractors registered with `logger.RegisterContextExtractor` (e.g. `trace_id`/`span_id` from tracing) are added to entries that carry a context, in both formats. The gRPC logging interceptor and the HTTP logger middleware already use it.
 
 ## Extending the template
 > **Note:** To rename an existing project, see the [Renaming the project](#renaming-the-project) section in Quickstart.

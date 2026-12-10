@@ -29,7 +29,11 @@ func Cmd(app *internal.App) *cobra.Command {
 				return fmt.Errorf("read --%s flag: %w", configFlag, err)
 			}
 			setConfigFile(configFile, cmd.Root().Name())
-			return initializeConfig(cmd, app.Config())
+			if err := initializeConfig(cmd, app.Config()); err != nil {
+				return err
+			}
+			// Configure the logger as early as possible, right after config is loaded.
+			return app.ConfigureLogger()
 		},
 	}
 

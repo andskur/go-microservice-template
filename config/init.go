@@ -20,6 +20,10 @@ func setDefaults() {
 	// Core application defaults
 	viper.SetDefault("env", "prod")
 
+	// Logger defaults: human-readable text locally; set log.format=json for log shippers
+	viper.SetDefault("log.format", "text")
+	viper.SetDefault("log.level", "info")
+
 	// Database/Repository module defaults
 	viper.SetDefault("database.enabled", false)
 	viper.SetDefault("database.driver", "postgres")

@@ -205,8 +205,17 @@ type Scheme struct {
 	// NATS configuration for the NATS JetStream module (optional; nil if disabled).
 	NATS *NATSConfig `mapstructure:"nats"`
 
+	// Log configures the shared logger (format and level).
+	Log *LogConfig `mapstructure:"log"`
+
 	// Env is the application environment (e.g. prod, dev, local).
 	Env string `mapstructure:"env"`
+}
+
+// LogConfig holds logger settings.
+type LogConfig struct {
+	Format string `mapstructure:"format"` // text (default, stderr) or json (stdout, for Loki etc.)
+	Level  string `mapstructure:"level"`  // trace, debug, info (default), warn, error
 }
 
 // DatabaseConfig holds database connection settings.
