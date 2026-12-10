@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"microservice-template/config"
+	"microservice-template/internal/auth"
 	"microservice-template/internal/service"
 	"microservice-template/pkg/logger"
 )
@@ -25,6 +26,7 @@ type Server struct {
 	upgrader *websocket.Upgrader
 	listener net.Listener
 	failed   chan error
+	authn    *upgradeAuthenticator // nil = websocket.auth disabled
 	running  atomic.Bool
 
 	// Parsed durations from config.
@@ -33,8 +35,9 @@ type Server struct {
 	writeWait    time.Duration
 }
 
-// NewServer creates a new WebSocket server.
-func NewServer(cfg *config.WebSocketConfig, svc service.IService) (*Server, error) {
+// NewServer creates a new WebSocket server. validator checks tokens on
+// upgrade when websocket.auth.enabled is set (required then).
+func NewServer(cfg *config.WebSocketConfig, svc service.IService, validator auth.Validator) (*Server, error) {
 	// Parse durations
 	pongWait, err := time.ParseDuration(cfg.PongWait)
 	if err != nil {
@@ -56,6 +59,9 @@ func NewServer(cfg *config.WebSocketConfig, svc service.IService) (*Server, erro
 
 	// Create handlers with service access
 	handlers := NewMessageHandlers(hub, svc)
+	if cfg.Limits != nil {
+		handlers.maxRequests = cfg.Limits.MaxRequestsPerClient
+	}
 
 	// Create upgrader
 	upgrader := &websocket.Upgrader{
@@ -68,9 +74,20 @@ func NewServer(cfg *config.WebSocketConfig, svc service.IService) (*Server, erro
 		},
 	}
 
+	var authn *upgradeAuthenticator
+	if cfg.Auth != nil && cfg.Auth.Enabled {
+		if validator == nil {
+			return nil, errors.New("websocket.auth.enabled requires http.auth_service.enabled=true (or http.mock_auth=true)")
+		}
+		authn = &upgradeAuthenticator{validator: validator, allowQueryToken: cfg.Auth.AllowQueryToken}
+		// Browsers send the token as Sec-WebSocket-Protocol: bearer, <token>; select "bearer".
+		upgrader.Subprotocols = []string{BearerSubprotocol}
+	}
+
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 
 	s := &Server{
+		authn:        authn,
 		config:       cfg,
 		hub:          hub,
 		handlers:     handlers,
@@ -96,6 +113,18 @@ func NewServer(cfg *config.WebSocketConfig, svc service.IService) (*Server, erro
 
 // handleWebSocket handles WebSocket upgrade requests.
 func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
+	// Authenticate before upgrading, so failures are plain HTTP 401/503.
+	var principal *auth.Principal
+	if s.authn != nil {
+		p, code, msg := s.authn.authenticate(r)
+		if p == nil {
+			logger.Log().Debugf("websocket upgrade rejected from %s: %d %s", r.RemoteAddr, code, msg)
+			rejectUpgrade(w, code, msg)
+			return
+		}
+		principal = p
+	}
+
 	// Upgrade HTTP connection to WebSocket
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -113,6 +142,9 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Create new client
 	client := NewClient(s.hub, conn, s.handlers, clientCfg)
+	if principal != nil {
+		client.setPrincipal(principal)
+	}
 
 	// Register with hub
 	s.hub.Register(client)
@@ -181,12 +213,17 @@ func (s *Server) Addr() net.Addr {
 
 // Stop gracefully stops the WebSocket server.
 func (s *Server) Stop(ctx context.Context) error {
-	// Stop hub first (closes all client connections)
+	// Stop hub first (closes all client connections, canceling their streams)
 	s.hub.Stop()
 
 	// Shutdown HTTP server
 	if err := s.server.Shutdown(ctx); err != nil {
 		return fmt.Errorf("shutdown server: %w", err)
+	}
+
+	// Wait for stream handlers to observe the cancellation and return.
+	if err := s.handlers.waitStreams(ctx); err != nil {
+		return err
 	}
 
 	s.running.Store(false)

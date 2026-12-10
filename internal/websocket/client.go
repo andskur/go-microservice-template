@@ -1,14 +1,21 @@
 package websocket
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"github.com/gofrs/uuid"
 	"github.com/gorilla/websocket"
 
+	"microservice-template/internal/auth"
 	"microservice-template/pkg/logger"
 )
+
+// errSlowClient is returned when a stream message cannot be queued within
+// the write timeout because the client does not drain its send buffer.
+var errSlowClient = errors.New("client too slow: send buffer full")
 
 // Client represents a single WebSocket connection.
 type Client struct {
@@ -17,7 +24,17 @@ type Client struct {
 	send     chan []byte
 	rooms    map[string]bool
 	handlers *MessageHandlers
-	id       string
+
+	// ctx is canceled when the connection closes; it carries the principal.
+	ctx       context.Context
+	cancel    context.CancelFunc
+	principal *auth.Principal
+
+	// Running stream requests by request_id (see streams.go).
+	streams map[string]context.CancelFunc
+
+	id        string
+	streamsMu sync.Mutex
 
 	// Configuration.
 	pongWait     time.Duration
@@ -39,9 +56,13 @@ type ClientConfig struct {
 // NewClient creates a new WebSocket client.
 func NewClient(hub *Hub, conn *websocket.Conn, handlers *MessageHandlers, cfg *ClientConfig) *Client {
 	clientID := uuid.Must(uuid.NewV4()).String()
+	ctx, cancel := context.WithCancel(context.Background())
 
 	return &Client{
 		id:           clientID,
+		ctx:          ctx,
+		cancel:       cancel,
+		streams:      make(map[string]context.CancelFunc),
 		hub:          hub,
 		conn:         conn,
 		send:         make(chan []byte, 256),
@@ -52,6 +73,24 @@ func NewClient(hub *Hub, conn *websocket.Conn, handlers *MessageHandlers, cfg *C
 		writeWait:    cfg.WriteWait,
 		maxMsgSize:   cfg.MaxMsgSize,
 	}
+}
+
+// setPrincipal attaches the authenticated principal. Call before the pumps start.
+func (c *Client) setPrincipal(p *auth.Principal) {
+	c.principal = p
+	c.ctx = auth.WithPrincipal(c.ctx, p)
+}
+
+// Principal returns the principal authenticated on upgrade (nil when
+// websocket.auth is disabled).
+func (c *Client) Principal() *auth.Principal {
+	return c.principal
+}
+
+// Context returns the connection context: canceled when the connection
+// closes, carrying the principal (auth.FromContext).
+func (c *Client) Context() context.Context {
+	return c.ctx
 }
 
 // ID returns the client's unique identifier.
@@ -75,6 +114,49 @@ func (c *Client) Send(data []byte) bool {
 		// Channel full, client is slow
 		logger.Log().Warnf("client %s send buffer full, dropping message", c.id)
 		return false
+	}
+}
+
+// enqueue queues data, waiting up to the write timeout for buffer space
+// (backpressure for streams, which must not silently drop messages). It fails
+// when ctx is done or the client is closed; when the buffer stays full the
+// client is too slow and its connection is closed.
+func (c *Client) enqueue(ctx context.Context, data []byte) error {
+	err := c.enqueueWait(ctx, data)
+	if errors.Is(err, errSlowClient) {
+		logger.Log().Warnf("client %s: %v; closing connection", c.id, err)
+		c.Close()
+	}
+	return err
+}
+
+func (c *Client) enqueueWait(ctx context.Context, data []byte) error {
+	// The read lock keeps Close from closing c.send while we wait; Close
+	// cancels c.ctx first, which wakes us up (stream contexts derive from it).
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.closed {
+		return ErrClientNotFound
+	}
+
+	select {
+	case c.send <- data:
+		return nil
+	default:
+	}
+
+	timer := time.NewTimer(c.writeWait)
+	defer timer.Stop()
+
+	select {
+	case c.send <- data:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.ctx.Done():
+		return ErrClientNotFound
+	case <-timer.C:
+		return errSlowClient
 	}
 }
 
@@ -134,8 +216,11 @@ func (c *Client) LeaveAllRooms() []string {
 	return rooms
 }
 
-// Close closes the client connection.
+// Close closes the client connection and cancels its context, which stops
+// all running stream requests.
 func (c *Client) Close() {
+	c.cancel() // first: wakes senders waiting in enqueue (they hold the read lock)
+
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()

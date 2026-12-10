@@ -95,4 +95,9 @@ func setDefaults() {
 	// WebSocket connection limits
 	viper.SetDefault("websocket.limits.max_connections", 0)          // 0 = unlimited
 	viper.SetDefault("websocket.limits.max_connections_per_room", 0) // 0 = unlimited
+	viper.SetDefault("websocket.limits.max_requests_per_client", 10) // concurrent stream requests; 0 = unlimited
+
+	// WebSocket auth on upgrade (off: any client may connect)
+	viper.SetDefault("websocket.auth.enabled", false)
+	viper.SetDefault("websocket.auth.allow_query_token", false) // ?token= leaks into logs
 }

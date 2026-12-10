@@ -5,15 +5,18 @@ import (
 	"fmt"
 
 	"microservice-template/config"
+	"microservice-template/internal/auth"
 	"microservice-template/internal/service"
 	"microservice-template/pkg/logger"
 )
 
 // Module implements the module.Module interface for WebSocket server.
 type Module struct {
-	config  *config.WebSocketConfig
-	service service.IService
-	server  *Server
+	config         *config.WebSocketConfig
+	service        service.IService
+	validator      auth.Validator
+	server         *Server
+	streamHandlers map[string]StreamHandler
 }
 
 // NewModule creates a new WebSocket module.
@@ -22,6 +25,26 @@ func NewModule(cfg *config.WebSocketConfig, svc service.IService) *Module {
 		config:  cfg,
 		service: svc,
 	}
+}
+
+// SetAuthValidator sets the token validator used on upgrade when
+// websocket.auth.enabled is set (the auth-client module, or auth.MockValidator
+// with http.mock_auth). Must be called before Init.
+func (m *Module) SetAuthValidator(v auth.Validator) {
+	m.validator = v
+}
+
+// RegisterStreamHandler registers a handler for "request" messages with the
+// given method (see StreamHandler). Must be called before Start.
+func (m *Module) RegisterStreamHandler(method string, handler StreamHandler) {
+	if m.server != nil {
+		m.server.Handlers().RegisterStreamHandler(method, handler)
+		return
+	}
+	if m.streamHandlers == nil {
+		m.streamHandlers = make(map[string]StreamHandler)
+	}
+	m.streamHandlers[method] = handler
 }
 
 // Name returns the module identifier.
@@ -34,9 +57,12 @@ func (m *Module) Init(_ context.Context) error {
 	logger.Log().Infof("initializing %s module", m.Name())
 
 	// Create server
-	server, err := NewServer(m.config, m.service)
+	server, err := NewServer(m.config, m.service, m.validator)
 	if err != nil {
 		return fmt.Errorf("create server: %w", err)
+	}
+	for method, handler := range m.streamHandlers {
+		server.Handlers().RegisterStreamHandler(method, handler)
 	}
 	m.server = server
 

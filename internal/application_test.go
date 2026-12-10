@@ -191,6 +191,42 @@ func TestApp_NamedGRPCClientInitError(t *testing.T) {
 	}
 }
 
+func TestApp_WebSocketAuthValidator(t *testing.T) {
+	tests := []struct {
+		http    *config.HTTPConfig
+		name    string
+		wantErr bool
+	}{
+		{name: "no auth service", http: &config.HTTPConfig{}, wantErr: true},
+		{name: "mock auth", http: &config.HTTPConfig{MockAuth: true}},
+		{name: "auth service", http: &config.HTTPConfig{AuthService: &config.AuthServiceConfig{
+			Enabled: true, Address: "127.0.0.1:1", Timeout: "1s",
+		}}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := NewApplication()
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.config.HTTP = tc.http // http.enabled=false
+			app.config.WebSocket = &config.WebSocketConfig{
+				Enabled: true, Host: "127.0.0.1", Port: 0,
+				PingInterval: "54s", PongWait: "60s", WriteWait: "10s",
+				Limits: &config.WSLimitsConfig{},
+				Auth:   &config.WSAuthConfig{Enabled: true},
+			}
+
+			err = app.Init()
+			t.Cleanup(func() { _ = app.Stop() })
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Init error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestApp_RegistersAuthClient(t *testing.T) {
 	tests := []struct {
 		authService *config.AuthServiceConfig

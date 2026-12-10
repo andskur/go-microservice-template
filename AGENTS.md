@@ -317,8 +317,22 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Messages: JSON format with `type`, `room`, `data`, `timestamp` fields.
 
 ### WebSocket Message Types
-- Client → Server: `subscribe`, `unsubscribe`, `publish`, `broadcast`, `ping`.
-- Server → Client: `connected`, `subscribed`, `unsubscribed`, `message`, `error`, `pong`.
+- Client → Server: `subscribe`, `unsubscribe`, `publish`, `broadcast`, `ping`, `request`, `cancel`; any other type → handler from `RegisterCustomHandler` (else `unknown message type`).
+- Server → Client: `connected`, `subscribed`, `unsubscribed`, `message`, `error`, `pong`, `chunk`, `done`.
+- Several messages may share one frame, newline-separated (write pump batching).
+
+### WebSocket Stream Requests
+- `request` {request_id, method, data} → `chunk`* → exactly one `done` or `error` {request_id}; `cancel` {request_id} → `error` "request canceled".
+- Handlers: `MessageHandlers.RegisterStreamHandler` / `Module.RegisterStreamHandler(method, func(ctx, *StreamRequest, SendFunc) error)` in `internal/websocket/streams.go`; one goroutine per request; ctx canceled on cancel/disconnect and carries the principal.
+- `SendFunc` JSON-encodes (protojson for proto messages) and applies backpressure: waits up to `write_wait` for buffer space, then closes the slow client; never drops chunks.
+- Errors: `*ClientError` shown as is, gRPC status as `<Code>: <message>`, others → `internal server error` (logged); panics recovered.
+- Duplicate running `request_id` rejected; `websocket.limits.max_requests_per_client` (default 10) bounds concurrency; `RelayServerStream(recv, send)` relays a gRPC server stream.
+- Server.Stop closes clients and waits for handlers (`waitStreams`).
+
+### WebSocket Auth
+- `websocket.auth.enabled` (default false): token checked before upgrade via `auth.Validator` (`app.wsAuthValidator()`: `auth.MockValidator` with `http.mock_auth`, else the `auth-client` module; Init fails if neither).
+- Token sources: `Authorization: Bearer`, `Sec-WebSocket-Protocol: bearer, <token>` (browsers; server selects `bearer`), `?token=` only with `websocket.auth.allow_query_token`.
+- 401 invalid/missing, 503 auth service unavailable, 500 otherwise; principal on `Client.Principal()` / `Client.Context()`.
 
 ### WebSocket Configuration
 ```yaml
@@ -332,6 +346,10 @@ websocket:
   limits:
     max_connections: 10000
     max_connections_per_room: 1000
+    max_requests_per_client: 10
+  auth:
+    enabled: false
+    allow_query_token: false
 ```
 
 ### WebSocket Testing
@@ -342,8 +360,8 @@ websocket:
 - Manual testing: `wscat -c ws://localhost:8081/ws`.
 
 ### WebSocket Custom Handlers
-- Extend `HandleMessage()` in `internal/websocket/handlers.go` for custom message types.
-- Use `RegisterCustomHandler(msgType, handler)` for modular handler registration.
+- Use `RegisterCustomHandler(msgType, handler)`; `HandleMessage` dispatches non-built-in types to it (ctx = connection ctx).
+- Prefer stream requests (`RegisterStreamHandler`) for long-running or streaming work.
 - Access service layer via `h.service` for business logic in handlers.
 - See `docs/WEBSOCKET_GUIDE.md` for detailed patterns.
 

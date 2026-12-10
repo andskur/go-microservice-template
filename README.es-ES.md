@@ -347,6 +347,16 @@ make run
 - `websocket.max_message_size` - Tamaño máximo de mensaje en bytes (predeterminado: 512000)
 - `websocket.limits.max_connections` - Límite global de conexiones (predeterminado: 0 = ilimitado)
 - `websocket.limits.max_connections_per_room` - Límite por sala (predeterminado: 0 = ilimitado)
+- `websocket.limits.max_requests_per_client` - Peticiones stream concurrentes por conexión (predeterminado: 10; 0 = ilimitado)
+- `websocket.auth.enabled` - Exigir un token bearer al hacer upgrade, validado igual que en HTTP (`http.auth_service` o `http.mock_auth`) (predeterminado: false)
+- `websocket.auth.allow_query_token` - Aceptar también `?token=` (predeterminado: false; las URLs acaban en los logs)
+
+**Peticiones stream:** el cliente envía `request` (`request_id`, `method`, `data`) y recibe `chunk`s y un
+único `done` o `error` con ese `request_id`; `cancel` la detiene. Los handlers se registran con
+`wsModule.RegisterStreamHandler(method, fn)` y pueden reenviar un stream de servidor gRPC con
+`websocket.RelayServerStream(stream.Recv, send)`. Con `WEBSOCKET_AUTH_ENABLED=true` el upgrade se rechaza
+con 401 (o 503 si el servicio de autenticación no está disponible) salvo que el cliente envíe
+`Authorization: Bearer <token>` o, desde un navegador, `new WebSocket(url, ["bearer", token])`.
 
 **Conectar y probar con wscat:**
 ```bash

@@ -98,6 +98,7 @@ type AuthServiceConfig struct {
 // WebSocketConfig holds WebSocket server settings.
 type WebSocketConfig struct {
 	Limits          *WSLimitsConfig `mapstructure:"limits"`            // Connection limits
+	Auth            *WSAuthConfig   `mapstructure:"auth"`              // Token check on upgrade
 	Host            string          `mapstructure:"host"`              // Server host (e.g., "0.0.0.0")
 	Timeout         string          `mapstructure:"timeout"`           // Connection timeout (e.g., "30s")
 	PingInterval    string          `mapstructure:"ping_interval"`     // Ping keepalive interval (e.g., "54s")
@@ -114,6 +115,16 @@ type WebSocketConfig struct {
 type WSLimitsConfig struct {
 	MaxConnections        int `mapstructure:"max_connections"`          // Global max connections (0 = unlimited)
 	MaxConnectionsPerRoom int `mapstructure:"max_connections_per_room"` // Per-room max connections (0 = unlimited)
+	MaxRequestsPerClient  int `mapstructure:"max_requests_per_client"`  // Concurrent stream requests (0 = unlimited)
+}
+
+// WSAuthConfig holds the token check performed on WebSocket upgrade. Tokens are
+// validated through the same path as HTTP (http.auth_service, or http.mock_auth).
+type WSAuthConfig struct {
+	Enabled bool `mapstructure:"enabled"` // Require a valid token to upgrade
+	// AllowQueryToken also accepts ?token=<token>. Off by default: query strings
+	// end up in access logs, proxies and browser history.
+	AllowQueryToken bool `mapstructure:"allow_query_token"`
 }
 
 // Scheme represents the application configuration scheme.

@@ -44,4 +44,10 @@ const (
 	ErrMsgConnectionClosed  = "connection closed"
 	ErrMsgMessageTooLarge   = "message exceeds maximum size"
 	ErrMsgRateLimitExceeded = "rate limit exceeded"
+	ErrMsgMissingRequestID  = "request_id is required"
+	ErrMsgUnknownMethod     = "unknown method"
+	ErrMsgDuplicateRequest  = "duplicate request_id"
+	ErrMsgTooManyRequests   = "too many concurrent requests"
+	ErrMsgUnknownRequest    = "unknown request_id"
+	ErrMsgRequestCanceled   = "request canceled"
 )

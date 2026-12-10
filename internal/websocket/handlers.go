@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"microservice-template/internal/service"
@@ -12,15 +13,20 @@ import (
 
 // MessageHandlers handles incoming WebSocket messages.
 type MessageHandlers struct {
-	hub     *Hub
-	service service.IService
+	hub            *Hub
+	service        service.IService
+	streamHandlers map[string]StreamHandler
+	streams        sync.WaitGroup // running stream handlers
+	maxRequests    int            // concurrent stream requests per client (0 = unlimited)
+	mu             sync.RWMutex
 }
 
 // NewMessageHandlers creates a new MessageHandlers instance.
 func NewMessageHandlers(hub *Hub, svc service.IService) *MessageHandlers {
 	return &MessageHandlers{
-		hub:     hub,
-		service: svc,
+		hub:            hub,
+		service:        svc,
+		streamHandlers: make(map[string]StreamHandler),
 	}
 }
 
@@ -37,8 +43,25 @@ func (h *MessageHandlers) HandleMessage(client *Client, msg *IncomingMessage) {
 		h.handleBroadcast(client, msg)
 	case MsgTypePing:
 		h.handlePing(client)
+	case MsgTypeRequest:
+		h.handleRequest(client, msg)
+	case MsgTypeCancel:
+		h.handleCancel(client, msg)
 	default:
+		h.handleCustom(client, msg)
+	}
+}
+
+// handleCustom dispatches other message types to handlers registered with
+// RegisterCustomHandler (synchronously, in the client's read loop).
+func (h *MessageHandlers) handleCustom(client *Client, msg *IncomingMessage) {
+	err := h.HandleCustomMessage(client.Context(), client, msg.Type, msg.Data)
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrUnknownMessageType):
 		client.SendMessage(NewErrorMessage(ErrMsgUnknownType))
+	default:
+		client.SendMessage(NewErrorMessage(clientErrorMessage(client, "custom handler "+msg.Type, err)))
 	}
 }
 
@@ -162,21 +185,33 @@ func (h *MessageHandlers) Hub() *Hub {
 	return h.hub
 }
 
-// CustomHandler is a function type for custom message handlers.
+// CustomHandler is a function type for custom message handlers. ctx is the
+// connection context (canceled on disconnect, carries the principal). A
+// returned *ClientError is shown to the client; other errors are logged and
+// reported as "internal server error".
 type CustomHandler func(ctx context.Context, client *Client, data json.RawMessage) error
 
-// customHandlers stores registered custom handlers.
-var customHandlers = make(map[string]CustomHandler)
+// customHandlers stores registered custom handlers (process-wide).
+var (
+	customHandlers   = make(map[string]CustomHandler)
+	customHandlersMu sync.RWMutex
+)
 
-// RegisterCustomHandler registers a custom message handler.
+// RegisterCustomHandler registers a handler for messages of type msgType
+// (any type not built in). HandleMessage dispatches unknown types to it.
 func RegisterCustomHandler(msgType string, handler CustomHandler) {
+	customHandlersMu.Lock()
+	defer customHandlersMu.Unlock()
 	customHandlers[msgType] = handler
 }
 
 // HandleCustomMessage handles a custom message type.
 // This allows extending the WebSocket functionality with business-specific handlers.
 func (h *MessageHandlers) HandleCustomMessage(ctx context.Context, client *Client, msgType string, data json.RawMessage) error {
+	customHandlersMu.RLock()
 	handler, exists := customHandlers[msgType]
+	customHandlersMu.RUnlock()
+
 	if !exists {
 		return ErrUnknownMessageType
 	}

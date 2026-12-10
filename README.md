@@ -393,6 +393,9 @@ make run
 - `websocket.max_message_size` - Max message size in bytes (default: 512000)
 - `websocket.limits.max_connections` - Global connection limit (default: 0 = unlimited)
 - `websocket.limits.max_connections_per_room` - Per-room limit (default: 0 = unlimited)
+- `websocket.limits.max_requests_per_client` - Concurrent stream requests per connection (default: 10; 0 = unlimited)
+- `websocket.auth.enabled` - Require a bearer token on upgrade, validated like HTTP (`http.auth_service` or `http.mock_auth`) (default: false)
+- `websocket.auth.allow_query_token` - Also accept `?token=` (default: false; URLs end up in logs)
 
 **Connect and test with wscat:**
 ```bash
@@ -419,6 +422,13 @@ wscat -c ws://localhost:8081/ws
 - `publish` - Send message to a room (must be subscribed)
 - `broadcast` - Send message to all connected clients
 - `ping` - Keepalive ping (server responds with `pong`)
+- `request` / `cancel` - Start / cancel a stream request (`request_id`, `method`, `data`); the server answers with `chunk`s and one `done` or `error` for that `request_id`. Handlers are registered with `wsModule.RegisterStreamHandler(method, fn)` and can relay a gRPC server stream with `websocket.RelayServerStream(stream.Recv, send)`.
+- Any other type is dispatched to a handler registered with `websocket.RegisterCustomHandler`.
+
+**Authentication:** with `WEBSOCKET_AUTH_ENABLED=true` the upgrade is rejected with 401 (or 503 when the
+auth service is unavailable) unless the client sends `Authorization: Bearer <token>`, or, from a browser,
+`new WebSocket(url, ["bearer", token])`. The principal is available to handlers and forwarded to gRPC
+calls made with the request context.
 
 **Health endpoint:**
 ```bash

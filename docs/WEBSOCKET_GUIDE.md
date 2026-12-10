@@ -12,8 +12,10 @@ This guide explains how to use the WebSocket server module in the microservice t
 6. [Client Integration](#client-integration)
 7. [Service Layer Integration](#service-layer-integration)
 8. [Custom Message Handlers](#custom-message-handlers)
-9. [Testing](#testing)
-10. [Production Considerations](#production-considerations)
+9. [Stream Requests](#stream-requests)
+10. [Authentication](#authentication)
+11. [Testing](#testing)
+12. [Production Considerations](#production-considerations)
 
 ## Overview
 
@@ -25,6 +27,8 @@ The WebSocket module provides:
 - **Connection limits**: Configurable global and per-room connection limits
 - **Health checks**: Built-in health endpoint for monitoring
 - **Service integration**: Access to the service layer for business logic
+- **Stream requests**: `request` → `chunk`* → `done`/`error`, with `cancel`; handlers can relay a gRPC server stream
+- **Auth on upgrade** (optional): bearer token checked through the same auth service path as HTTP
 
 ### Architecture
 
@@ -122,6 +126,11 @@ websocket:
   limits:
     max_connections: 10000       # 0 = unlimited
     max_connections_per_room: 1000  # 0 = unlimited
+    max_requests_per_client: 10  # concurrent stream requests; 0 = unlimited
+
+  auth:
+    enabled: false               # require a valid token to upgrade
+    allow_query_token: false     # also accept ?token= (ends up in logs)
 ```
 
 ### Environment Variables
@@ -139,6 +148,9 @@ WEBSOCKET_PONG_WAIT=60s
 WEBSOCKET_WRITE_WAIT=10s
 WEBSOCKET_LIMITS_MAX_CONNECTIONS=10000
 WEBSOCKET_LIMITS_MAX_CONNECTIONS_PER_ROOM=1000
+WEBSOCKET_LIMITS_MAX_REQUESTS_PER_CLIENT=10
+WEBSOCKET_AUTH_ENABLED=true
+WEBSOCKET_AUTH_ALLOW_QUERY_TOKEN=false
 ```
 
 ### Configuration Options
@@ -157,6 +169,9 @@ WEBSOCKET_LIMITS_MAX_CONNECTIONS_PER_ROOM=1000
 | `write_wait` | string | "10s" | Write deadline |
 | `limits.max_connections` | int | 0 | Global max connections (0 = unlimited) |
 | `limits.max_connections_per_room` | int | 0 | Per-room limit (0 = unlimited) |
+| `limits.max_requests_per_client` | int | 10 | Concurrent stream requests per connection (0 = unlimited) |
+| `auth.enabled` | bool | false | Require a valid bearer token to upgrade (needs `http.auth_service.enabled` or `http.mock_auth`) |
+| `auth.allow_query_token` | bool | false | Also accept `?token=` (see [Authentication](#authentication)) |
 
 ## Message Protocol
 
@@ -264,6 +279,11 @@ Note: Client must be subscribed to the room to publish.
 }
 ```
 
+Errors about a stream request also carry its `request_id` (see [Stream Requests](#stream-requests)).
+
+Several messages may arrive in one WebSocket frame, separated by `\n` (the write pump batches
+queued messages). Split frames on newlines before parsing.
+
 #### Pong
 ```json
 {
@@ -282,6 +302,12 @@ Note: Client must be subscribed to the room to publish.
 | `not subscribed to this room` | Tried to publish without subscription |
 | `room is at maximum capacity` | Room connection limit reached |
 | `server is at maximum capacity` | Global connection limit reached |
+| `request_id is required` | `request`/`cancel` without `request_id` |
+| `unknown method` | No stream handler registered for `method` |
+| `duplicate request_id` | A request with this id is still running on this connection |
+| `too many concurrent requests` | `limits.max_requests_per_client` reached |
+| `unknown request_id` | `cancel` for a request that is not running |
+| `request canceled` | Terminal message after a `cancel` |
 
 ## Client Integration
 
@@ -489,35 +515,108 @@ func handleGetUser(ctx context.Context, client *Client, data json.RawMessage) er
 }
 ```
 
-### Extending HandleMessage
+Messages whose `type` is not built in are dispatched to the handler registered for that type
+(synchronously, in the connection's read loop); unregistered types get `unknown message type`.
+`ctx` is the connection context: canceled on disconnect and carrying the principal when
+`websocket.auth` is enabled (`auth.FromContext(ctx)`). Return a `*websocket.ClientError` to send its
+message to the client as an `error`; other errors are logged and reported as `internal server error`.
+For long-running or streaming work use [stream requests](#stream-requests) instead, which run in
+their own goroutine.
 
-You can modify `HandleMessage` in `handlers.go` to support additional message types:
+## Stream Requests
+
+Request/response streams run next to rooms on the same connection. Every request ends with exactly
+one `done` or `error` for its `request_id` (unless the connection closes first).
+
+| Direction | Message | Fields |
+|-----------|---------|--------|
+| client → server | `request` | `request_id` (client-chosen, unique among the connection's running requests), `method`, `data` |
+| client → server | `cancel` | `request_id` |
+| server → client | `chunk` | `request_id`, `data` (one item) |
+| server → client | `done` | `request_id` |
+| server → client | `error` | `request_id`, `error` |
+
+```json
+→ {"type":"request","request_id":"42","method":"feed.watch","data":{"topic":"prices"}}
+← {"type":"chunk","request_id":"42","data":{"price":10},"timestamp":...}
+← {"type":"chunk","request_id":"42","data":{"price":11},"timestamp":...}
+→ {"type":"cancel","request_id":"42"}
+← {"type":"error","request_id":"42","error":"request canceled","timestamp":...}
+```
+
+### Registering stream handlers
 
 ```go
-func (h *MessageHandlers) HandleMessage(client *Client, msg *IncomingMessage) {
-    switch msg.Type {
-    case MsgTypeSubscribe:
-        h.handleSubscribe(client, msg)
-    case MsgTypeUnsubscribe:
-        h.handleUnsubscribe(client, msg)
-    case MsgTypePublish:
-        h.handlePublish(client, msg)
-    case MsgTypeBroadcast:
-        h.handleBroadcast(client, msg)
-    case MsgTypePing:
-        h.handlePing(client)
-    
-    // Add custom handlers
-    case "get_user":
-        h.handleGetUser(client, msg)
-    case "create_order":
-        h.handleCreateOrder(client, msg)
-    
-    default:
-        client.SendMessage(NewErrorMessage(ErrMsgUnknownType))
+wsModule := wsmod.NewModule(app.config.WebSocket, app.svc)
+wsModule.SetAuthValidator(app.wsAuthValidator())
+wsModule.RegisterStreamHandler("feed.watch", func(ctx context.Context, req *wsmod.StreamRequest, send wsmod.SendFunc) error {
+    var in struct{ Topic string `json:"topic"` }
+    if err := json.Unmarshal(req.Data, &in); err != nil {
+        return &wsmod.ClientError{Message: "invalid data"}
     }
-}
+
+    conn, err := app.GRPCClients().Conn("feed")
+    if err != nil {
+        return err
+    }
+    // ctx is canceled on "cancel" or disconnect and carries the principal,
+    // so the RPC is canceled too and the callee receives x-auth-* metadata.
+    stream, err := feedpb.NewFeedServiceClient(conn).Watch(ctx, &feedpb.WatchRequest{Topic: in.Topic})
+    if err != nil {
+        return err
+    }
+    return wsmod.RelayServerStream(stream.Recv, send)
+})
 ```
+
+- Each request runs in its own goroutine. `ctx` is canceled when the client sends `cancel` or
+  disconnects; the handler must return promptly then (gRPC calls made with `ctx` stop by themselves).
+- `req.Principal` / `auth.FromContext(ctx)` is the authenticated caller (nil without `websocket.auth`).
+- `send(data)` queues one `chunk`. Values are JSON-encoded; proto messages use `protojson`. It never
+  drops data: when the client's send buffer (256 messages) is full it waits up to `write_wait`; if
+  the client still does not drain, the connection is closed as too slow and `send` fails. It also
+  fails once the request is canceled, so stop on the first error.
+- Return `nil` → `done`. A returned `*ClientError` is shown as is, a gRPC status error as
+  `"<Code>: <message>"` (except `Unknown`/`Internal`), anything else as `internal server error`
+  (logged). Panics are recovered and reported as `internal server error`.
+- `RelayServerStream(recv, send)` calls `recv` until `io.EOF` (→ `done`) or an error, sending each
+  item as a chunk. Any `func() (T, error)` works, e.g. the `Recv` method of a generated
+  server-streaming client.
+- Limits: `limits.max_requests_per_client` concurrent requests per connection; ids are released
+  before the terminal message, so a client may reuse an id once it saw `done`/`error`.
+- Shutdown: stopping the module closes all connections (canceling every request) and waits for
+  handlers to return, bounded by the shutdown timeout.
+
+## Authentication
+
+With `websocket.auth.enabled=true`, `/ws` validates a bearer token **before** upgrading, through the
+same validator as HTTP: the `auth-client` module (`http.auth_service.enabled=true`, with its cache),
+or the mock validator when `http.mock_auth=true` (any non-empty token, fixed test principal). Init
+fails if neither is configured. Rejections are plain HTTP responses: `401` (missing, invalid or
+expired token), `503` (auth service unavailable), `500` (other errors). The principal is attached to
+the connection (`client.Principal()`, `client.Context()`) and to every stream request. Default
+(`enabled: false`): any client may connect, as before.
+
+Where the token comes from, in order:
+
+| Source | Clients | Notes |
+|--------|---------|-------|
+| `Authorization: Bearer <token>` | servers, mobile, CLI | preferred |
+| `Sec-WebSocket-Protocol: bearer, <token>` | browsers: `new WebSocket(url, ["bearer", token])` | the server selects the `bearer` subprotocol (the token is never echoed). The token must be a valid header token (JWTs are). It still appears in request headers, which proxies normally do not log |
+| `?token=<token>` | anything | **off** unless `auth.allow_query_token=true`: URLs end up in access logs, proxy logs and browser history |
+
+```javascript
+// Browser
+const ws = new WebSocket('wss://api.example.com/ws', ['bearer', accessToken]);
+```
+
+```bash
+# wscat
+wscat -c ws://localhost:8081/ws -H "Authorization: Bearer $TOKEN"
+```
+
+The token is checked once, at upgrade. A long-lived connection is not re-validated when the token
+expires or is revoked; close idle connections or reconnect periodically if that matters.
 
 ## Testing
 
@@ -624,7 +723,7 @@ Key metrics to track:
 1. **Origin checking**: Implement in upgrader's `CheckOrigin`
 2. **Rate limiting**: Add per-client message rate limits
 3. **Message validation**: Validate all incoming message data
-4. **Authentication**: Add token validation before upgrade (future enhancement)
+4. **Authentication**: enable `websocket.auth.enabled` (see [Authentication](#authentication))
 
 ### Example Production Config
 

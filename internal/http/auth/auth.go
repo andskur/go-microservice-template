@@ -12,7 +12,6 @@ import (
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/runtime/security"
 	"github.com/go-openapi/strfmt"
-	"github.com/gofrs/uuid"
 
 	"microservice-template/internal/auth"
 	"microservice-template/internal/http/models"
@@ -81,7 +80,7 @@ func (a *Auth) CheckAuthCtx(ctx context.Context, token string) (context.Context,
 func (a *Auth) check(ctx context.Context, token string) (context.Context, *models.User, error) {
 	if a.mocked {
 		logger.Log().Debug("using mock authentication (bypassing the auth service)")
-		return auth.WithPrincipal(ctx, MockPrincipal()), a.mockUser(), nil
+		return auth.WithPrincipal(ctx, auth.MockPrincipal()), a.mockUser(), nil
 	}
 
 	token = strings.TrimSpace(strings.TrimPrefix(token, "Bearer "))
@@ -135,19 +134,7 @@ func UserFromPrincipal(p *auth.Principal) *models.User {
 	return user
 }
 
-// mockUserID is the fixed user id used by mock authentication.
-var mockUserID = uuid.Must(uuid.FromString("FA734DC4-22E6-41C5-A913-30C302C1CA68")).String()
-
-// MockPrincipal returns the principal used in mock mode (http.mock_auth=true).
-func MockPrincipal() *auth.Principal {
-	return &auth.Principal{
-		UserID: mockUserID,
-		Email:  "test@example.com",
-		Claims: map[string]string{"name": "Test User"},
-	}
-}
-
 // mockUser returns a mock user for testing without the auth service.
 func (a *Auth) mockUser() *models.User {
-	return UserFromPrincipal(MockPrincipal())
+	return UserFromPrincipal(auth.MockPrincipal())
 }
