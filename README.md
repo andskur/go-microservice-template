@@ -527,11 +527,11 @@ This is a basic, generic Go microservice template designed to provide a clear st
 ### Version bump rules
 `scripts/semver-bump.sh` reads the full messages of all commits since the last tag (`git log --format=%B`), not only the subjects. With squash merges the subject is the PR title (`SF-146: ...`), and GitHub lists the squashed commits in the body as `* feat(x): ...` lines. A conventional prefix counts at the start of any line, with or without a leading `* `:
 
-- **major**: a line `type!:` or `type(scope)!:` (e.g. `* feat(config)!: ...`), or a `BREAKING CHANGE:` / `BREAKING-CHANGE:` footer anywhere (upper case).
+- **major**: a line `type!:` or `type(scope)!:` with a lower-case type (e.g. `* feat(config)!: ...`), or a footer line that starts with `BREAKING CHANGE: ` / `BREAKING-CHANGE: ` (upper case). The words mid-line, e.g. in a sentence about the footer, do not count.
 - **minor**: a line `feat:` / `feat(scope):` (`feature` and any case also count).
 - **patch**: anything else, including a PR title alone.
 
-When squash-merging, keep the commit list in the body (GitHub's default) or write a conventional line there yourself. `scripts/test-semver.sh` covers these cases with fixtures; the release job runs it before tagging, and you can run it locally with `bash scripts/test-semver.sh`.
+Recommended repository setting (Settings → General → Pull Requests → Allow squash merging): default commit message **"Pull request title and commit details"** (API: `squash_merge_commit_title=PR_TITLE`, `squash_merge_commit_message=COMMIT_MESSAGES`). The subject is then always the `SF-xxx: ...` PR title, and the body lists the branch's commits as `* type: ...` lines, which decide the bump. If you edit the body when merging, keep at least one conventional line in it. `scripts/test-semver.sh` covers these cases with fixtures; the release job runs it before tagging, and you can run it locally with `bash scripts/test-semver.sh`.
 
 ### Releases and images
 After the GitHub release, the `image` job builds the image from the `Dockerfile` (linux/amd64) at the release tag and pushes it as `<REGISTRY>/<REGISTRY_NAMESPACE>/<IMAGE_NAME>:vX.Y.Z`. The build runs `make build` inside the Dockerfile with the repository's `.git` in the context, so the binary gets the same version ldflags as a local build: tag `vX.Y.Z`, commit, branch `main`, origin URL and build date. `Release` is the tag too, so use that value as the Sentry release.
@@ -553,7 +553,9 @@ Set these under Settings → Secrets and variables → Actions, on the repositor
 | `DEPLOY_BRANCH` | variable | no | Branch of the deploy repo; default: its default branch |
 
 - If any of the four registry settings is missing, the `image` job skips the push with a notice in the run summary, and the release stays tag + GitHub release only. This is how the template's own repository runs.
-- The `deploy` job runs only after a successful push and only when `DEPLOY_REPO` and `DEPLOY_TOKEN` are set; otherwise it skips with a notice. It sets `image.tag` to `vX.Y.Z` in the values file (with `yq`), commits `chore(<service>): deploy vX.Y.Z to <env>` and pushes, rebasing and retrying if the branch moved. The values file must already exist. A GitOps tool (e.g. Argo CD) watching that repo then rolls out the new tag.
+- The `deploy` job runs only after a successful push. When no image was pushed it does not run at all (the `image` job's notice covers it). When the image was pushed but `DEPLOY_REPO` or `DEPLOY_TOKEN` is unset, it skips with its own notice. Otherwise it sets `image.tag` to `vX.Y.Z` in the values file (with `yq`), commits `chore(<service>): deploy vX.Y.Z to <env>` and pushes, refetching and retrying up to 3 times if the branch moved. A GitOps tool (e.g. Argo CD) watching that repo then rolls out the new tag.
+- The values file must already exist and already have an `image.tag` key; the job fails rather than add one the chart would ignore. `yq -i` rewrites the whole file, so blank lines or quoting may change on the first bump: check it once against your deploy repo.
+- Re-running an old release run re-pushes that image and sets that older tag in the deploy repo, i.e. it rolls staging back. "Re-run all jobs" on the latest run is safe: if the commit already carries a release tag, `prepare` reuses it instead of tagging the commit again.
 - This job bumps staging only. Production is promoted by a PR in the deploy repo that copies the tag from staging, merged after checking staging; don't point `DEPLOY_ENV` at production.
 - Branch protection (recommended): require the CI checks to pass before merging to `main` and limit direct pushes.
 

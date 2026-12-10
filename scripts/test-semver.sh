@@ -59,6 +59,25 @@ SF-154: docs (#44)
 * docs: say that feat: commits bump the minor version
 MSG
 
+check "BREAKING CHANGE mentioned mid-line is not a footer" patch <<'MSG'
+SF-155: semver docs (#45)
+
+* docs: explain the BREAKING CHANGE footer
+* fix: or a BREAKING CHANGE footer: major
+MSG
+
+check "BREAKING CHANGE footer under a fix subject" major <<'MSG'
+fix(api): drop the legacy field
+
+BREAKING-CHANGE: clients must stop sending `legacy`
+MSG
+
+check "capitalised word before !: in prose is not a type" patch <<'MSG'
+SF-156: careful (#46)
+
+Note!: careful with this one
+MSG
+
 check "no commits" patch < /dev/null
 
 if [ "$failures" -gt 0 ]; then

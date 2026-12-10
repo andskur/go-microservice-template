@@ -6,16 +6,16 @@
 # the PR title (`SF-146: ...`) and the conventional commits are listed in the
 # body, one per line, optionally prefixed with `* ` (GitHub's squash format).
 #
-#   major: a line `type!:` / `type(scope)!:`, or a `BREAKING CHANGE` /
-#          `BREAKING-CHANGE` footer anywhere
+#   major: a line `type!:` / `type(scope)!:` (lower-case type), or a footer
+#          line starting `BREAKING CHANGE: ` / `BREAKING-CHANGE: `
 #   minor: a line `feat:` / `feat(scope):` (also `feature`, any case)
-#   patch: anything else
+#   patch: anything else, including those words mid-line in prose
 set -euo pipefail
 
 messages=$(cat)
 
-if grep -Eq '^(\* )?[a-zA-Z]+(\([^)]*\))?!:' <<< "$messages" \
-  || grep -Eq 'BREAKING[ -]CHANGE' <<< "$messages"; then
+if grep -Eq '^(\* )?[a-z]+(\([^)]*\))?!:' <<< "$messages" \
+  || grep -Eq '^BREAKING[ -]CHANGE: ' <<< "$messages"; then
   echo major
 elif grep -Eqi '^(\* )?feat(ure)?(\([^)]*\))?!?:' <<< "$messages"; then
   echo minor

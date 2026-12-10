@@ -5,8 +5,7 @@ on:
     branches: ["main"]
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
 
 # Image push and GitOps bump are optional and configured with repository or
 # organisation variables and secrets (see README "Releases and images"):
@@ -24,6 +23,8 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # pushes the tag
     outputs:
       next_tag: ${{ steps.next_tag.outputs.next_tag }}
     steps:
@@ -69,6 +70,16 @@ jobs:
         run: |
           git fetch --tags
 
+          # A re-run of this workflow ("Re-run all jobs") must not tag the same
+          # commit twice: reuse a release tag already on HEAD.
+          existing=$(git tag --points-at HEAD --list 'v[0-9]*' | sort -V | tail -n 1)
+          if [ -n "$existing" ]; then
+            echo "HEAD is already tagged $existing; reusing it"
+            echo "next_tag=$existing" | tee -a "$GITHUB_OUTPUT"
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           last_tag=$(git tag --list 'v[0-9]*' | sort -V | tail -n 1)
 
           if [ -z "$last_tag" ]; then
@@ -103,6 +114,7 @@ jobs:
           echo "next_tag=$next_tag" | tee -a "$GITHUB_OUTPUT"
 
       - name: Create tag
+        if: steps.next_tag.outputs.reused != 'true'
         env:
           TAG: ${{ steps.next_tag.outputs.next_tag }}
         run: |
@@ -112,6 +124,8 @@ jobs:
   release:
     needs: prepare
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the GitHub release
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,12 +209,14 @@ jobs:
       - name: Build and push image
         if: steps.config.outputs.enabled == 'true'
         shell: bash
+        env:
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
           image="$REGISTRY/$REGISTRY_NAMESPACE/$IMAGE_NAME:$TAG"
           docker build --platform linux/amd64 \
             --label "org.opencontainers.image.version=$TAG" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
-            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --label "org.opencontainers.image.source=$SOURCE_URL" \
             -t "$image" .
           docker push "$image"
           echo "::notice title=Image pushed::$image"
@@ -253,6 +269,7 @@ jobs:
         working-directory: deploy-repo
         env:
           VALUES_PATH: ${{ steps.config.outputs.values_path }}
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.next_tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -264,6 +281,12 @@ jobs:
               exit 1
             fi
             # yq (mikefarah v4) is preinstalled on GitHub-hosted Ubuntu runners.
+            # It would create a missing key, which the chart would then ignore:
+            # require image.tag to exist first.
+            if ! yq -e '.image | has("tag")' "$VALUES_PATH" >/dev/null 2>&1; then
+              echo "::error::$VALUES_PATH has no image.tag key; refusing to add one"
+              exit 1
+            fi
             yq -i '.image.tag = strenv(TAG)' "$VALUES_PATH"
             if git diff --quiet -- "$VALUES_PATH"; then
               echo "$VALUES_PATH already has image.tag $TAG"
@@ -271,14 +294,14 @@ jobs:
             fi
             git add "$VALUES_PATH"
             git commit -m "chore($DEPLOY_SERVICE): deploy $TAG to $DEPLOY_ENV" \
-              -m "From ${{ github.server_url }}/${{ github.repository }}/releases/tag/$TAG"
+              -m "From $RELEASE_URL"
             if git push origin "HEAD:$branch"; then
               echo "::notice title=GitOps bump::$DEPLOY_REPO $VALUES_PATH image.tag=$TAG"
               exit 0
             fi
             echo "Push rejected (attempt $attempt), rebasing on the latest $branch"
+            git fetch origin "$branch"
             git reset --hard "origin/$branch"
-            git pull --ff-only origin "$branch"
           done
           echo "::error::Could not push the tag bump to $DEPLOY_REPO after 3 attempts"
           exit 1
