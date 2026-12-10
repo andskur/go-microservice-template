@@ -60,6 +60,9 @@ jobs:
       - name: Run CI checks (vulnerabilities)
         run: make vuln
 
+      - name: Test semver rules
+        run: bash scripts/test-semver.sh
+
       - name: Determine next tag (semantic)
         id: next_tag
         shell: bash
@@ -73,17 +76,10 @@ jobs:
             exit 0
           fi
 
-          commits=$(git log "${last_tag}..HEAD" --format='%s' || true)
-
-          bump="patch"
-          if grep -Eqi 'BREAKING CHANGE' <<< "$commits"; then
-            bump="major"
-          elif grep -Eqi '^feat(\(|:|!|$)|^feature(\(|:|!|$)' <<< "$commits"; then
-            bump="minor"
-          fi
-          if grep -Eq '^[a-zA-Z]+!:' <<< "$commits"; then
-            bump="major"
-          fi
+          # Full messages, so conventional commits listed in a squash-merge
+          # body count (see scripts/semver-bump.sh for the rules).
+          bump=$(git log "${last_tag}..HEAD" --format=%B | bash scripts/semver-bump.sh)
+          echo "Bump since $last_tag: $bump"
 
           version=${last_tag#v}
           IFS='.' read -r major minor patch <<< "$version"
