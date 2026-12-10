@@ -269,7 +269,7 @@ grpc_clients:
 - `grpc_clients.<name>.keep_alive.timeout` - Keep-alive timeout (default: "1s")
 - `grpc_clients.<name>.keep_alive.permit_without_stream` - Send pings without streams (default: true)
 
-Client names are lowercase letters, digits and `_`, starting with a letter (`^[a-z][a-z0-9_]*$`), so they map to env names. A `GRPC_CLIENTS_*` variable with an unknown field (e.g. a typo like `GRPC_CLIENTS_WAITLIST_ADDR`) stops startup with an error. Connections are plaintext for now (mTLS: template issue #25). The health check reports a client as unhealthy only when it is not initialized or shut down, not while the peer is unreachable, so one peer being down does not take this service out of rotation; calls fail with `Unavailable` instead.
+Client names are lowercase letters, digits and `_`, starting with a letter (`^[a-z][a-z0-9_]*$`) and not ending in `_keep_alive`, so they map to env names unambiguously. An unknown field stops startup with an error, both in env (e.g. a typo like `GRPC_CLIENTS_WAITLIST_ADDR`) and in the config file (e.g. `grpc_clients.waitlist.timout`). Connections are plaintext for now (mTLS: template issue #25). The health check reports a client as unhealthy only when it is not initialized or shut down, not while the peer is unreachable, so one peer being down does not take this service out of rotation; calls fail with `Unavailable` instead.
 
 **Using a client:**
 ```go
@@ -281,7 +281,7 @@ if err != nil {
 httpModule := httpmod.NewModule(app.config.HTTP, app.svc, waitlist)
 ```
 
-**Migrating from `grpc_client`:** the single `grpc_client.*` block (`GRPC_CLIENT_ENABLED`, `GRPC_CLIENT_ADDRESS`, ...) still works but is deprecated: when enabled it is registered as the named client `users` (unless `grpc_clients.users` is also set, which wins) and a warning is logged. Replace `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` with `GRPC_CLIENTS_USERS_ADDRESS=x` (and `GRPC_CLIENT_<FIELD>` with `GRPC_CLIENTS_USERS_<FIELD>`). In code, `grpcclient.NewModule(cfg)` is now `grpcclient.NewModule(name, cfg)`; `grpcclient.IClient` no longer has lifecycle methods (the `Module` has them) and is implemented by `grpcclient.UserClient`.
+**Migrating from `grpc_client`:** the single `grpc_client.*` block (`GRPC_CLIENT_ENABLED`, `GRPC_CLIENT_ADDRESS`, ...) still works but is deprecated: when enabled it is registered as the named client `users` (unless `grpc_clients.users` is also set, which wins) and a warning is logged. Replace `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` with `GRPC_CLIENTS_USERS_ADDRESS=x` (and `GRPC_CLIENT_<FIELD>` with `GRPC_CLIENTS_USERS_<FIELD>`). In code, `grpcclient.NewModule(cfg)` is now `grpcclient.NewModule(name, cfg)`; `grpcclient.IClient` no longer has lifecycle methods (the `Module` has them) and is implemented by `grpcclient.UserClient`. The module name, which is also the health check key, changes from `grpc-client` to `grpc-client:users` (one `grpc-client:<name>` per client); update anything that matches on it, such as alerts or `/health` consumers.
 
 **Handler integration patterns:**
 

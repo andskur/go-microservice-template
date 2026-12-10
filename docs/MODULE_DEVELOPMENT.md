@@ -1041,9 +1041,11 @@ grpc_clients:
 
 The same from env: `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_WAITLIST_ADDRESS`, `GRPC_CLIENTS_ORACLE_TIMEOUT`, `GRPC_CLIENTS_ORACLE_KEEP_ALIVE_TIME`, `GRPC_CLIENTS_NOTIFICATIONS_ENABLED`. Env overrides the file per field.
 
-How it works: viper only resolves env vars for keys it knows, and client names are map keys it cannot know in advance. `config.RegisterGRPCClients(os.Environ())` (called in `cmd/root` before `Unmarshal`) collects names from the file and from `GRPC_CLIENTS_*` env vars, and sets the per-client defaults for each name; `AutomaticEnv` then does the rest. Names must match `^[a-z][a-z0-9_]*$`; a `GRPC_CLIENTS_*` var with an unknown field is a startup error (typo guard). `Scheme.EnabledGRPCClients()` returns the enabled clients and checks that each has an address.
+How it works: viper only resolves env vars for keys it knows, and client names are map keys it cannot know in advance. `config.RegisterGRPCClients(os.Environ())` (called in `cmd/root` before `Unmarshal`) collects names from the file and from `GRPC_CLIENTS_*` env vars, and sets the per-client defaults for each name; `AutomaticEnv` then does the rest. Names must match `^[a-z][a-z0-9_]*$` and must not end in `_keep_alive` (ambiguous in env). An unknown field is a startup error (typo guard), both for a `GRPC_CLIENTS_*` var and for a key under `grpc_clients.<name>` in the config file; only `grpc_clients` is checked this strictly. `Scheme.EnabledGRPCClients()` returns the enabled clients and checks that each has an address.
 
-Deprecated: the single `grpc_client.*` block still works; when enabled it is registered as the client `users` (`grpcclient.UsersClientName`) unless `grpc_clients.users` exists.
+Deprecated: the single `grpc_client.*` block still works; when enabled it is registered as the client `users` (`grpcclient.UsersClientName`) unless `grpc_clients.users` exists, and a deprecation warning is logged only when it is actually used. Its module name, and health check key, changes from `grpc-client` to `grpc-client:users`.
+
+`Clients` is immutable after `NewClients` and safe for concurrent use; each `Module` guards its connection with its own lock.
 
 Not yet: TLS/mTLS (connections are plaintext; template issue #25 adds per-client TLS settings).
 

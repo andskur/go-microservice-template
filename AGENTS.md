@@ -135,9 +135,10 @@ No other AGENTS.md or Cursor/Copilot rules found.
 ### gRPC Client Module
 - Named clients: one per peer service, configured under `grpc_clients.<name>.*` (env `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_WAITLIST_ADDRESS`). None by default; a declared client is enabled (set `enabled: false` to switch one off) and needs an `address`.
 - Per-client fields: `address`, `enabled` (default true), `timeout` (default `30s`, default deadline for unary calls without one), `keep_alive.{time,timeout,permit_without_stream}` (`10s`, `1s`, true).
-- Config struct: `config.GRPCClientConfig`; `Scheme.GRPCClients map[string]*GRPCClientConfig`. Defaults are set per name by `config.RegisterGRPCClients(os.Environ())` (called in `cmd/root` before `Unmarshal`), because viper cannot discover map keys from env on its own. Names match `^[a-z][a-z0-9_]*$`; an unknown `GRPC_CLIENTS_*` field is a startup error.
+- Config struct: `config.GRPCClientConfig`; `Scheme.GRPCClients map[string]*GRPCClientConfig`. Defaults are set per name by `config.RegisterGRPCClients(os.Environ())` (called in `cmd/root` before `Unmarshal`), because viper cannot discover map keys from env on its own. Names match `^[a-z][a-z0-9_]*$` and must not end in `_keep_alive`; an unknown field is a startup error, in env (`GRPC_CLIENTS_*`) and in the config file (`grpc_clients.<name>.*`; this strict check covers grpc_clients only).
 - `Scheme.EnabledGRPCClients()` returns enabled clients and validates them; it maps the deprecated single `grpc_client.*` (when enabled) to the client `users` unless `grpc_clients.users` exists.
 - Module: `internal/grpcclient.Module` is one named connection; `Name()` is `grpc-client:<name>`, so each client has its own lifecycle and health check in the module manager and `/health`.
+- Concurrency: `Clients` is immutable after `NewClients` and safe for concurrent use; each `Module` guards its connection with a lock.
 - Lookup: `grpcclient.Clients` holds the modules (`App.GRPCClients()`); fetch a typed client with `grpcclient.Client(clients, "<name>", <pb>.New<Service>Client)`. Errors: `ErrClientNotConfigured` (unknown/disabled name), `ErrNotInitialized` (before Init / after Stop).
 - Registration: infrastructure level (after database, before service) in `registerGRPCClients()`; modules sorted by name; initialized before transports so wiring can fetch stubs.
 - Health check: fails only when the client is not initialized or shut down, never because the peer is unreachable (avoids cascading unhealthy status); calls then fail with `Unavailable`.
@@ -413,7 +414,7 @@ websocket:
 - Sync updates: `make template-fetch` then `make template-sync` (optionally with tag ref).
 - After sync: resolve conflicts if any, run `make test`/`make build`, commit separately (e.g., `chore: sync from template vX.Y.Z`).
 - Likely conflict files: README.md, AGENTS.md, config/scheme.go, config/init.go, internal/application.go, Makefile.
-- Syncing past the named gRPC clients change: replace `GRPC_CLIENT_*` env with `GRPC_CLIENTS_USERS_*` (old keys still work, deprecated); `grpcclient.NewModule` now takes a name; `grpcclient.IClient` lost its lifecycle methods.
+- Syncing past the named gRPC clients change: replace `GRPC_CLIENT_*` env with `GRPC_CLIENTS_USERS_*` (old keys still work, deprecated); `grpcclient.NewModule` now takes a name; `grpcclient.IClient` lost its lifecycle methods; the module/health key `grpc-client` became `grpc-client:users` (one `grpc-client:<name>` per client).
 
 ## CI/CD
 - Workflows: `.github/workflows/ci.yml` and `.github/workflows/release.yml`.

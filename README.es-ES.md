@@ -254,9 +254,9 @@ make run
 - `grpc_clients.<nombre>.keep_alive.timeout` - Timeout keep-alive (predeterminado: "1s")
 - `grpc_clients.<nombre>.keep_alive.permit_without_stream` - Enviar pings sin streams (predeterminado: true)
 
-Los nombres usan minúsculas, dígitos y `_`, empezando por una letra. Una variable `GRPC_CLIENTS_*` con un campo desconocido detiene el arranque con un error. Las conexiones son sin TLS por ahora (mTLS: issue #25 de la plantilla).
+Los nombres usan minúsculas, dígitos y `_`, empiezan por una letra y no terminan en `_keep_alive`. Un campo desconocido detiene el arranque con un error, tanto en env (`GRPC_CLIENTS_*`) como en el archivo de configuración (`grpc_clients.<nombre>.*`). Las conexiones son sin TLS por ahora (mTLS: issue #25 de la plantilla).
 
-**Migración desde `grpc_client`:** el bloque único `grpc_client.*` sigue funcionando pero está obsoleto: si está habilitado se registra como el cliente `users` (salvo que exista `grpc_clients.users`). Sustituye `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` por `GRPC_CLIENTS_USERS_ADDRESS=x`. En código, `grpcclient.NewModule(cfg)` pasa a ser `grpcclient.NewModule(nombre, cfg)` e `grpcclient.IClient` ya no incluye métodos de ciclo de vida. Detalles en el README en inglés.
+**Migración desde `grpc_client`:** el bloque único `grpc_client.*` sigue funcionando pero está obsoleto: si está habilitado se registra como el cliente `users` (salvo que exista `grpc_clients.users`). Sustituye `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` por `GRPC_CLIENTS_USERS_ADDRESS=x`. En código, `grpcclient.NewModule(cfg)` pasa a ser `grpcclient.NewModule(nombre, cfg)` e `grpcclient.IClient` ya no incluye métodos de ciclo de vida. El nombre del módulo, que también es la clave del health check, pasa de `grpc-client` a `grpc-client:users` (uno `grpc-client:<nombre>` por cliente). Detalles en el README en inglés.
 
 **Patrones de integración de manejadores:**
 
