@@ -167,6 +167,8 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.next_tag }}
           fetch-depth: 0
+          # .git goes into the Docker build context; keep the token out of it.
+          persist-credentials: false
 
       # The Dockerfile runs `make build`, which reads the version ldflags
       # (tag, commit, branch, remote) from .git, exactly as a local build does.

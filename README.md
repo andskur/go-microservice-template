@@ -554,7 +554,7 @@ Set these under Settings → Secrets and variables → Actions, on the repositor
 
 - If any of the four registry settings is missing, the `image` job skips the push with a notice in the run summary, and the release stays tag + GitHub release only. This is how the template's own repository runs.
 - The `deploy` job runs only after a successful push and only when `DEPLOY_REPO` and `DEPLOY_TOKEN` are set; otherwise it skips with a notice. It sets `image.tag` to `vX.Y.Z` in the values file (with `yq`), commits `chore(<service>): deploy vX.Y.Z to <env>` and pushes, rebasing and retrying if the branch moved. The values file must already exist. A GitOps tool (e.g. Argo CD) watching that repo then rolls out the new tag.
-- To bump production, point a separate step or workflow at `DEPLOY_ENV=prod`; the default touches staging only.
+- This job bumps staging only. Production is promoted by a PR in the deploy repo that copies the tag from staging, merged after checking staging; don't point `DEPLOY_ENV` at production.
 - Branch protection (recommended): require the CI checks to pass before merging to `main` and limit direct pushes.
 
 ## Code generation
