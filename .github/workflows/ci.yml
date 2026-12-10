@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 env:
-  # Keep in sync with go.mod and the Dockerfile builder image.
-  GO_VERSION: "1.26.11"
+  # Keep in sync with go.mod and the Dockerfile builder image (Dockerfile still
+  # pins 1.26.11 by digest: bump it in a follow-up).
+  GO_VERSION: "1.26.12"
 
 jobs:
   ci:
