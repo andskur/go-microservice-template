@@ -185,9 +185,10 @@ jobs:
           persist-credentials: false
 
       # The Dockerfile runs `make build`, which reads the version ldflags
-      # (tag, commit, branch, remote) from .git, exactly as a local build does.
-      # Put the tagged commit on a local branch named after the released one so
-      # the binary reports e.g. "main" rather than a detached "HEAD".
+      # (commit, branch, remote) from .git, exactly as a local build does; the
+      # tag is passed explicitly with --build-arg VERSION. Put the tagged commit
+      # on a local branch named after the released one so the binary reports
+      # e.g. "main" rather than a detached "HEAD".
       - name: Prepare version metadata
         if: steps.config.outputs.enabled == 'true'
         shell: bash
@@ -195,29 +196,56 @@ jobs:
           BRANCH: ${{ github.ref_name }}
         run: |
           git checkout -B "$BRANCH" "$TAG"
-          described=$(git describe --abbrev=0 --tags)
-          if [ "$described" != "$TAG" ]; then
-            echo "::warning::git describe reports $described, not $TAG (several tags on this commit); the binary will embed $described"
-          fi
-          echo "Building $described at $(git rev-parse HEAD) on $(git rev-parse --abbrev-ref HEAD)"
+          echo "Building $TAG at $(git rev-parse HEAD) on $(git rev-parse --abbrev-ref HEAD)"
 
       - name: Log in to registry
         if: steps.config.outputs.enabled == 'true'
         shell: bash
         run: printf '%s' "$REGISTRY_PASSWORD" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
 
-      - name: Build and push image
+      - name: Build image
         if: steps.config.outputs.enabled == 'true'
         shell: bash
         env:
           SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          REPO_DESCRIPTION: ${{ github.event.repository.description }}
+          REPO_LICENSE: ${{ github.event.repository.license.spdx_id }}
         run: |
           image="$REGISTRY/$REGISTRY_NAMESPACE/$IMAGE_NAME:$TAG"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          labels=(
+            --label "org.opencontainers.image.title=$REPO_NAME"
+            --label "org.opencontainers.image.version=$TAG"
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)"
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            --label "org.opencontainers.image.source=$SOURCE_URL"
+            --label "org.opencontainers.image.url=$SOURCE_URL"
+          )
+          [ -n "$REPO_DESCRIPTION" ] && labels+=(--label "org.opencontainers.image.description=$REPO_DESCRIPTION")
+          [ -n "$REPO_LICENSE" ] && [ "$REPO_LICENSE" != "NOASSERTION" ] && labels+=(--label "org.opencontainers.image.licenses=$REPO_LICENSE")
           docker build --platform linux/amd64 \
-            --label "org.opencontainers.image.version=$TAG" \
-            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
-            --label "org.opencontainers.image.source=$SOURCE_URL" \
+            --build-arg "VERSION=$TAG" \
+            "${labels[@]}" \
             -t "$image" .
+
+      # Don't push an image whose binary reports a different version.
+      - name: Verify embedded version
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          out=$(docker run --rm --platform linux/amd64 "$IMAGE" --version)
+          echo "$out"
+          if ! grep -qF " $TAG" <<< "$out"; then
+            echo "::error title=Version mismatch::$IMAGE --version does not report $TAG"
+            exit 1
+          fi
+
+      - name: Push image
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          image="$IMAGE"
           docker push "$image"
           echo "::notice title=Image pushed::$image"
           echo "- Image: \`$image\`" >> "$GITHUB_STEP_SUMMARY"

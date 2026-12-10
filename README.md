@@ -534,7 +534,7 @@ This is a basic, generic Go microservice template designed to provide a clear st
 Recommended repository setting (Settings → General → Pull Requests → Allow squash merging): default commit message **"Pull request title and commit details"** (API: `squash_merge_commit_title=PR_TITLE`, `squash_merge_commit_message=COMMIT_MESSAGES`). The subject is then always the `SF-xxx: ...` PR title, and the body lists the branch's commits as `* type: ...` lines, which decide the bump. If you edit the body when merging, keep at least one conventional line in it. `scripts/test-semver.sh` covers these cases with fixtures; the release job runs it before tagging, and you can run it locally with `bash scripts/test-semver.sh`.
 
 ### Releases and images
-After the GitHub release, the `image` job builds the image from the `Dockerfile` (linux/amd64) at the release tag and pushes it as `<REGISTRY>/<REGISTRY_NAMESPACE>/<IMAGE_NAME>:vX.Y.Z`. The build runs `make build` inside the Dockerfile with the repository's `.git` in the context, so the binary gets the same version ldflags as a local build: tag `vX.Y.Z`, commit, branch `main`, origin URL and build date. `Release` is the tag too, so use that value as the Sentry release.
+After the GitHub release, the `image` job builds the image from the `Dockerfile` (linux/amd64) at the release tag with `--build-arg VERSION=vX.Y.Z`, runs `<image> --version` and fails if it does not report `vX.Y.Z`, then pushes it as `<REGISTRY>/<REGISTRY_NAMESPACE>/<IMAGE_NAME>:vX.Y.Z`. The build runs `make build` inside the Dockerfile with the repository's `.git` in the context, so the binary gets the same version ldflags as a local build: tag `vX.Y.Z` (from `VERSION`), commit, branch `main`, origin URL and build date. `Release` is the tag too, so use that value as the Sentry release. The image carries the OCI labels `title`, `version`, `revision`, `created`, `source`, `url`, plus `description` and `licenses` when the GitHub repository has them.
 
 Set these under Settings → Secrets and variables → Actions, on the repository or the organisation:
 
@@ -568,6 +568,7 @@ Set these under Settings → Secrets and variables → Actions, on the repositor
 ## Docker
 - `docker build .` builds from a clean checkout: the builder stage (golang 1.26, pinned by digest) installs the pinned tools, runs `make generate` and `make build`; the runtime image is `scratch` running as an unprivileged user.
 - Example: `docker run -p 8080:8080 -e HTTP_ENABLED=true <image>` then `curl localhost:8080/health`.
+- Version: the binary's version tag comes from `git describe` when `.git` is in the build context; override it with `docker build --build-arg VERSION=v1.2.3 .` (same as `make build TAG=v1.2.3`). The release workflow does this, so `docker run --rm <image> --version` reports the image tag.
 - To use a config file in the container: mount it and pass `--config`, e.g. `docker run -v $PWD/config.yaml:/config.yaml <image> serve --config /config.yaml`.
 
 ## Versioning

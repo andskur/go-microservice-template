@@ -14,8 +14,12 @@ RUN go mod download
 # Copy the sources. Generated code is not committed, so it is generated here;
 # `git clone && docker build .` therefore works without any local tooling.
 # .git is copied (when present) so `make build` can embed version information.
+# VERSION (e.g. v1.2.3) overrides the tag taken from `git describe`
+# (`make build TAG=...`); the release workflow passes the release tag so
+# `--version` and the Sentry release match the image tag.
+ARG VERSION=
 COPY . .
-RUN make generate && make build
+RUN make generate && make build ${VERSION:+TAG="$VERSION"}
 
 # Minimal runtime image.
 FROM scratch

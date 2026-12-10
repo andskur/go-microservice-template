@@ -403,7 +403,7 @@ websocket:
 - Binary name in Dockerfile COPY/ENTRYPOINT must match Makefile `APP` variable.
 - Current binary: `/microservice-template` (synced with `APP:=microservice-template`).
 - `make rename` updates Dockerfile automatically.
-- Build: `docker build -t microservice-template .`
+- Build: `docker build -t microservice-template .`; `--build-arg VERSION=vX.Y.Z` overrides the embedded version tag (`make build TAG=...`), otherwise it comes from `git describe` when `.git` is in the context.
 - Run: `docker run --rm microservice-template` (defaults to `serve`).
 - Best practices: use `.dockerignore` to reduce context; multi-stage keeps final image minimal.
 - Cross-compilation: override `GOOS`/`GOARCH` on `make build` before docker build if needed.
