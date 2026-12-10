@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-openapi/loads"
+	"github.com/go-openapi/runtime/middleware"
 	"github.com/justinas/alice"
 	goredis "github.com/redis/go-redis/v9"
 
@@ -51,6 +52,7 @@ type Module struct {
 	failed      chan error
 	addr        atomic.Pointer[net.Addr] // set once listening; read concurrently
 	serving     atomic.Bool
+	tracing     bool
 }
 
 // Option configures optional HTTP module dependencies.
@@ -82,6 +84,12 @@ func NewModule(cfg *config.HTTPConfig, svc service.IService, grpcClient grpcclie
 // Must be called before Init.
 func (m *Module) SetHealthChecker(fn handlers.HealthChecker) {
 	m.healthCheck = fn
+}
+
+// SetTracing enables OpenTelemetry server spans (health endpoints excluded).
+// Call before Init.
+func (m *Module) SetTracing(enabled bool) {
+	m.tracing = enabled
 }
 
 // Name returns the module identifier.
@@ -223,14 +231,21 @@ func (m *Module) initAPI() error {
 		api.ServeError = serveErrorWithRetryAfter(api.ServeError)
 	}
 
-	// Build middleware chain
-	m.handler = alice.New(
+	// Build middleware chain; tracing (when enabled) goes first so the span
+	// context is available to the other middlewares and handlers.
+	chain := alice.New()
+	var builder middleware.Builder // nil = passthrough
+	if m.tracing {
+		chain = chain.Append(middlewares.Tracing(HealthAliasPath, versionedHealth))
+		builder = middlewares.TraceRoute
+	}
+	m.handler = chain.Append(
 		middlewares.Recovery(),
 		middlewares.Logger(),
 		middlewares.Cors(m.config.CORS),
 		rateLimiter.Middleware(HealthAliasPath, versionedHealth),
 		middlewares.PathAlias(HealthAliasPath, versionedHealth),
-	).Then(api.Serve(nil))
+	).Then(api.Serve(builder))
 	m.api = api
 
 	return nil

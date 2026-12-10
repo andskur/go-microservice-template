@@ -91,6 +91,7 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Redis | Cliente Redis (go-redis v9) inyectado en servicio y HTTP | `redis` | ✅ Implementado (habilitado cuando `redis.enabled` es true) |
 | NATS JetStream | Trabajos y eventos: streams, publicador con reintentos, workers con consumidores pull durables | `nats` | ✅ Implementado (habilitado cuando `nats.enabled` es true) |
 | Puerto de salud | Sondas liveness/readiness en texto plano para Kubernetes | `health` | ✅ Implementado (habilitado cuando `health.enabled` es true) |
+| Trazado | Trazado OpenTelemetry (exportador OTLP) para HTTP y gRPC | `tracing` | ✅ Implementado (habilitado cuando `tracing.enabled` es true) |
 
 ### Habilitar módulos
 
@@ -475,6 +476,10 @@ Los timeouts del servidor son cortos: 2s para leer, 5s para escribir y 1s para l
 
 Ver [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) para un ejemplo de sondas.
 
+### Trazado (OpenTelemetry)
+
+Opcional y desactivado por defecto. Al activarlo, el módulo `tracing` se registra justo después del módulo de salud, antes que los demás: instala el `TracerProvider` global (exportador OTLP, muestreo `ParentBased(TraceIDRatioBased)`) y el propagador W3C TraceContext + Baggage, y vacía los spans pendientes al apagar (máx. 5s). Claves: `tracing.enabled` (`TRACING_ENABLED`, `false`), `tracing.endpoint` (`TRACING_ENDPOINT`, `localhost:4317`; `4318` con `http`), `tracing.protocol` (`TRACING_PROTOCOL`, `grpc` o `http`), `tracing.insecure` (`TRACING_INSECURE`, `true` = texto plano) y `tracing.sample_ratio` (`TRACING_SAMPLE_RATIO`, `1.0`). Se instrumentan el servidor HTTP (sin los endpoints de salud), el servidor gRPC y el cliente gRPC; con el trazado desactivado no se instala ninguna instrumentación. El propagador es global, por lo que otros transportes (p. ej. cabeceras NATS) pueden usarlo.
+
 ### Agregar módulos personalizados
 
 Consulta [Guía de Desarrollo de Módulos](./docs/MODULE_DEVELOPMENT.md) para crear módulos personalizados. El sistema de módulos proporciona:
@@ -665,6 +670,7 @@ Esta es una plantilla básica y genérica de microservicios en Go diseñada para
   log.Errorf("failed to start: %v", err)
   ```
 - Configuración: `log.format` (`LOG_FORMAT`, por defecto `text` en stderr; `json` escribe un objeto por línea en stdout para Loki) y `log.level` (`LOG_LEVEL`, por defecto `info`; un valor desconocido detiene el arranque con un error claro; `fatal` y `panic` se rechazan porque descartarían todos los logs de error). Las líneas JSON incluyen `service` y `version`, sin datos personales; el access log HTTP registra solo la ruta, nunca el query string. `logger.RegisterRedactedKeys(...)` enmascara como `[REDACTED]` los valores de esas claves de campo (no revisa el texto del mensaje).
+- Con el trazado activado (`tracing.enabled`), las entradas escritas con `logger.FromContext(ctx)` dentro de un span incluyen `trace_id` y `span_id`.
 - `logger.FromContext(ctx)` devuelve una entrada ligada al contexto; los campos de los extractores registrados con `logger.RegisterContextExtractor` (p. ej. `trace_id`/`span_id`) se añaden automáticamente.
 
 ## Extender la plantilla

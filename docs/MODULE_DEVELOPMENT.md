@@ -546,6 +546,7 @@ func TestModule_Name(t *testing.T) {
 Modules are initialized, started, and stopped in the order they are registered. Plan your registration order based on dependencies:
 
 0. **Health port** (`internal/health`, when enabled) - registered first so it starts first and stops last
+0. **Tracing** (when enabled) - registered right after the health port so the global OpenTelemetry provider/propagator exist before other modules build their instrumentation, and stopped after them so spans from shutdown are flushed
 1. **Infrastructure** (database, cache, queue) - no dependencies
 2. **Business Logic** (repositories, services) - depend on infrastructure
 3. **Transport** (HTTP, gRPC) - depend on business logic
