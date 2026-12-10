@@ -56,6 +56,7 @@ go-microservice-template/
 │   ├── grpc/                   # gRPC module (server, interceptors)
 │   ├── http/                   # HTTP module (handlers, middleware, auth)
 │   ├── module/                 # Module interface/manager
+│   ├── redis/                  # Redis client module (optional)
 │   ├── repository/             # Repository module (optional)
 │   ├── service/                # Business logic module
 │   └── models/                 # Domain models/enums
@@ -88,6 +89,7 @@ The template includes configuration placeholders for common modules:
 | gRPC Server | gRPC API server | `grpc` | ✅ Implemented (enabled when `grpc.enabled` is true) |
 | gRPC Client | External service client for microservice communication | `grpc_client` | ✅ Implemented (enabled when `grpc_client.enabled` is true) |
 | WebSocket | WebSocket server with pub/sub and rooms | `websocket` | ✅ Implemented (enabled when `websocket.enabled` is true) |
+| Redis | Redis client (go-redis v9) injected into service and HTTP | `redis` | ✅ Implemented (enabled when `redis.enabled` is true) |
 
 ### Enabling Modules
 
@@ -357,6 +359,39 @@ curl http://localhost:8081/health
 ```
 
 For detailed WebSocket development guide, see [docs/WEBSOCKET_GUIDE.md](./docs/WEBSOCKET_GUIDE.md).
+
+### Redis Setup
+
+The Redis module (`internal/redis/`, [go-redis v9](https://github.com/redis/go-redis)) is off by default. When enabled it
+connects during `Init` (PING; startup fails if Redis is unreachable), reports `PING` in its `HealthCheck` (so `/health`
+returns 503 when Redis is down) and closes the pool on `Stop`. The client (`redis.UniversalClient`) is injected into the
+service (`service.WithRedis`) and HTTP (`http.WithRedis`) modules; it is `nil` when Redis is disabled, so code using it
+must check for `nil`.
+
+```bash
+make compose-up            # starts postgres + redis (redis:8.8.6-alpine on localhost:6379)
+export REDIS_ENABLED=true
+make run
+```
+
+| Key | Env | Default | Description |
+|-----|-----|---------|-------------|
+| `redis.enabled` | `REDIS_ENABLED` | `false` | Enable the module |
+| `redis.address` | `REDIS_ADDRESS` | `localhost:6379` | `host:port` |
+| `redis.username` | `REDIS_USERNAME` | `""` | ACL username (Redis 6+) |
+| `redis.password` | `REDIS_PASSWORD` | `""` | Password (empty = no AUTH) |
+| `redis.db` | `REDIS_DB` | `0` | Logical database |
+| `redis.pool_size` | `REDIS_POOL_SIZE` | `0` | Max connections (0 = go-redis default, 10 per CPU) |
+| `redis.min_idle_conns` | `REDIS_MIN_IDLE_CONNS` | `0` | Idle connections kept open |
+| `redis.dial_timeout` | `REDIS_DIAL_TIMEOUT` | `5s` | Connect timeout |
+| `redis.read_timeout` | `REDIS_READ_TIMEOUT` | `3s` | Socket read timeout |
+| `redis.write_timeout` | `REDIS_WRITE_TIMEOUT` | `3s` | Socket write timeout |
+| `redis.tls.enabled` | `REDIS_TLS_ENABLED` | `false` | Connect over TLS (TLS 1.2+, server certificate always verified) |
+| `redis.tls.ca_file` | `REDIS_TLS_CA_FILE` | `""` | PEM CA bundle to verify the server (empty = system roots) |
+| `redis.tls.server_name` | `REDIS_TLS_SERVER_NAME` | `""` | Name to verify (empty = host of `redis.address`) |
+
+Single-node client only (no Sentinel/Cluster); there is no option to skip certificate verification, use `redis.tls.ca_file`
+for private CAs.
 
 ### Adding Custom Modules
 

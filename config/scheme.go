@@ -109,6 +109,9 @@ type Scheme struct {
 	// WebSocket configuration for WebSocket module (optional; nil if disabled).
 	WebSocket *WebSocketConfig `mapstructure:"websocket"`
 
+	// Redis configuration for the Redis module (optional; nil if disabled).
+	Redis *RedisConfig `mapstructure:"redis"`
+
 	// Env is the application environment (e.g. prod, dev, local).
 	Env string `mapstructure:"env"`
 }
@@ -126,4 +129,26 @@ type DatabaseConfig struct {
 	MaxIdleConns    int    `mapstructure:"max_idle_conns"`
 	ConnMaxLifetime int    `mapstructure:"conn_max_lifetime"` // seconds
 	Enabled         bool   `mapstructure:"enabled"`
+}
+
+// RedisConfig holds Redis client settings.
+type RedisConfig struct {
+	TLS          *RedisTLSConfig `mapstructure:"tls"`            // TLS settings
+	Address      string          `mapstructure:"address"`        // host:port (e.g., "localhost:6379")
+	Username     string          `mapstructure:"username"`       // ACL username (Redis 6+); empty = default user
+	Password     string          `mapstructure:"password"`       // Password; empty = no AUTH
+	DialTimeout  string          `mapstructure:"dial_timeout"`   // Connect timeout (e.g., "5s")
+	ReadTimeout  string          `mapstructure:"read_timeout"`   // Socket read timeout (e.g., "3s")
+	WriteTimeout string          `mapstructure:"write_timeout"`  // Socket write timeout (e.g., "3s")
+	DB           int             `mapstructure:"db"`             // Logical database number
+	PoolSize     int             `mapstructure:"pool_size"`      // Max connections; 0 = go-redis default (10 per CPU)
+	MinIdleConns int             `mapstructure:"min_idle_conns"` // Idle connections kept open
+	Enabled      bool            `mapstructure:"enabled"`        // Enable Redis module
+}
+
+// RedisTLSConfig holds TLS settings for the Redis connection.
+type RedisTLSConfig struct {
+	CAFile     string `mapstructure:"ca_file"`     // PEM CA bundle to verify the server; empty = system roots
+	ServerName string `mapstructure:"server_name"` // Name to verify; empty = host part of address
+	Enabled    bool   `mapstructure:"enabled"`     // Connect over TLS
 }

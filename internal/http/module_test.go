@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	goredis "github.com/redis/go-redis/v9"
+
 	"microservice-template/config"
 	domainmodels "microservice-template/internal/models"
 )
@@ -334,5 +336,17 @@ func TestModule_HealthCheck(t *testing.T) {
 	// Not serving yet: unhealthy.
 	if err := module.HealthCheck(context.Background()); err == nil {
 		t.Error("expected HealthCheck to fail when the server is not running")
+	}
+}
+
+func TestNewModule_WithRedis(t *testing.T) {
+	client := goredis.NewClient(&goredis.Options{Addr: "127.0.0.1:0"})
+	t.Cleanup(func() { _ = client.Close() })
+
+	if m := NewModule(lifecycleConfig(), &mockService{}, nil); m.redis != nil {
+		t.Fatal("redis should be nil without WithRedis")
+	}
+	if m := NewModule(lifecycleConfig(), &mockService{}, nil, WithRedis(client)); m.redis != client {
+		t.Fatal("WithRedis did not inject the client")
 	}
 }

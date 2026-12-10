@@ -8,11 +8,14 @@ import (
 	"syscall"
 	"time"
 
+	goredis "github.com/redis/go-redis/v9"
+
 	"microservice-template/config"
 	grpcmod "microservice-template/internal/grpc"
 	grpcclientmod "microservice-template/internal/grpcclient"
 	httpmod "microservice-template/internal/http"
 	"microservice-template/internal/module"
+	redismod "microservice-template/internal/redis"
 	"microservice-template/internal/repository"
 	"microservice-template/internal/service"
 	wsmod "microservice-template/internal/websocket"
@@ -83,6 +86,12 @@ func (app *App) registerModules() error {
 		app.modules.Register(grpcClientModule)
 	}
 
+	// Infrastructure: Redis (optional); client is nil when disabled
+	redisClient, err := app.registerRedis()
+	if err != nil {
+		return err
+	}
+
 	// 3. Business logic: Service module is always registered; repository may be nil
 	logger.Log().Info("registering service module")
 
@@ -93,7 +102,7 @@ func (app *App) registerModules() error {
 	if repoModule != nil {
 		repoProvider = repoModule
 	}
-	svcModule := service.NewModule(repoProvider)
+	svcModule := service.NewModule(repoProvider, service.WithRedis(redisClient))
 	app.modules.Register(svcModule)
 
 	// Initialize infrastructure and business logic modules first
@@ -123,7 +132,7 @@ func (app *App) registerModules() error {
 		logger.Log().Info("http enabled, registering http module")
 
 		// Pass grpcClient to HTTP module (can be nil)
-		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, grpcClientModule)
+		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, grpcClientModule, httpmod.WithRedis(redisClient))
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
 		app.modules.Register(httpModule)
 
@@ -161,6 +170,24 @@ func (app *App) registerModules() error {
 
 	logger.Log().Infof("registered and initialized %d modules", app.modules.Count())
 	return nil
+}
+
+// registerRedis registers and initializes the Redis module when enabled and
+// returns its client (nil when disabled).
+func (app *App) registerRedis() (goredis.UniversalClient, error) {
+	if app.config.Redis == nil || !app.config.Redis.Enabled {
+		return nil, nil
+	}
+
+	logger.Log().Info("redis enabled, registering redis module")
+
+	redisModule := redismod.NewModule(app.config.Redis)
+	app.modules.Register(redisModule)
+
+	if err := redisModule.Init(context.Background()); err != nil {
+		return nil, fmt.Errorf("init redis module: %w", err)
+	}
+	return redisModule.Client(), nil
 }
 
 // Serve starts all modules and blocks until a shutdown signal is received

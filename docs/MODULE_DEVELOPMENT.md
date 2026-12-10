@@ -567,7 +567,21 @@ internal/
         └── user.go
 ```
 
-## gRPC Module Patterns
+## Redis Module Pattern
+
+`internal/redis/` is a small infrastructure module that shows how to share a client with other modules:
+
+- `app.registerRedis()` registers and initializes it before the service module and returns its client
+  (`redis.UniversalClient`), or `nil` when `redis.enabled=false`.
+- The client is passed by constructor options: `service.NewModule(repo, service.WithRedis(client))` and
+  `httpmod.NewModule(cfg, svc, grpcClient, httpmod.WithRedis(client))`. Options keep existing call sites unchanged when
+  more optional dependencies are added.
+- Consumers must treat a `nil` client as "Redis not available" and degrade gracefully.
+- `Init` fails if `PING` fails; `HealthCheck` runs `PING` (2s timeout when the caller sets none); `Stop` closes the pool
+  and is idempotent.
+- Tests use [miniredis](https://github.com/alicebob/miniredis) (in-process, no Docker), including TLS via
+  `miniredis.RunTLS` with an `httptest` certificate.
+
 
 - Module path: `internal/grpc/` (implements `module.Module`).
 - Configuration: `config.GRPCConfig` (`grpc.*` keys) with defaults in `config/init.go`.

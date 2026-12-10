@@ -56,6 +56,7 @@ go-microservice-template/
 │   ├── grpc/                   # Módulo gRPC (servidor, interceptores)
 │   ├── http/                   # Módulo HTTP (manejadores, middleware, autenticación)
 │   ├── module/                 # Interfaz/gestor de módulos
+│   ├── redis/                  # Módulo cliente Redis (opcional)
 │   ├── repository/             # Módulo de repositorio (opcional)
 │   ├── service/                # Módulo de lógica de negocio
 │   └── models/                 # Modelos/enums de dominio
@@ -86,6 +87,7 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Servidor gRPC | Servidor API gRPC | `grpc` | ✅ Implementado (habilitado cuando `grpc.enabled` es true) |
 | Cliente gRPC | Cliente de servicio externo para comunicación entre microservicios | `grpc_client` | ✅ Implementado (habilitado cuando `grpc_client.enabled` es true) |
 | WebSocket | Servidor WebSocket con pub/sub y gestión de salas | `websocket` | ✅ Implementado (habilitado cuando `websocket.enabled` es true) |
+| Redis | Cliente Redis (go-redis v9) inyectado en servicio y HTTP | `redis` | ✅ Implementado (habilitado cuando `redis.enabled` es true) |
 
 ### Habilitar módulos
 
@@ -352,6 +354,17 @@ curl http://localhost:8081/health
 ```
 
 Para una guía detallada de desarrollo WebSocket, consulta [docs/WEBSOCKET_GUIDE.md](./docs/WEBSOCKET_GUIDE.md).
+
+### Configuración de Redis
+
+El módulo Redis (`internal/redis/`, go-redis v9) está deshabilitado por defecto (`REDIS_ENABLED=true` para activarlo).
+Se conecta en `Init` (PING; el arranque falla si Redis no responde), su `HealthCheck` hace PING (`/health` devuelve 503 si
+Redis cae) y cierra el pool en `Stop`. El cliente se inyecta en los módulos de servicio (`service.WithRedis`) y HTTP
+(`http.WithRedis`); es `nil` cuando Redis está deshabilitado. `make compose-up` levanta también un contenedor Redis.
+Claves: `redis.address` (`localhost:6379`), `redis.username`, `redis.password`, `redis.db` (`0`), `redis.pool_size`
+(`0` = valor por defecto de go-redis), `redis.min_idle_conns` (`0`), `redis.dial_timeout` (`5s`), `redis.read_timeout`
+(`3s`), `redis.write_timeout` (`3s`), `redis.tls.enabled` (`false`), `redis.tls.ca_file`, `redis.tls.server_name`.
+Las variables de entorno siguen el patrón `REDIS_TLS_CA_FILE`. Consulta la tabla completa en [README.md](./README.md#redis-setup).
 
 ### Agregar módulos personalizados
 

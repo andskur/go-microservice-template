@@ -19,13 +19,16 @@ type RepositoryProvider interface {
 type Module struct {
 	repoProvider RepositoryProvider
 	service      IService
+	opts         []Option
 }
 
 // NewModule creates a new service module instance.
 // repoProvider can be nil when the database module is not enabled.
-func NewModule(repoProvider RepositoryProvider) *Module {
+// opts inject optional dependencies (e.g. WithRedis) into the service.
+func NewModule(repoProvider RepositoryProvider, opts ...Option) *Module {
 	return &Module{
 		repoProvider: repoProvider,
+		opts:         opts,
 	}
 }
 
@@ -44,7 +47,7 @@ func (m *Module) Init(_ context.Context) error {
 		repo = m.repoProvider.Repository()
 	}
 
-	m.service = NewService(repo)
+	m.service = NewService(repo, m.opts...)
 
 	if repo == nil {
 		logger.Log().Warn("service initialized without repository; database operations will be unavailable")

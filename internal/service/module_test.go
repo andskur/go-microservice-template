@@ -4,6 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
+	goredis "github.com/redis/go-redis/v9"
+
 	"microservice-template/internal/models"
 	"microservice-template/internal/repository"
 )
@@ -74,5 +77,36 @@ func TestModule_Name(t *testing.T) {
 	mod := NewModule(nil)
 	if got := mod.Name(); got != "service" {
 		t.Errorf("Name() = %q, want %q", got, "service")
+	}
+}
+
+func TestModule_WithRedis(t *testing.T) {
+	srv := miniredis.RunT(t)
+	client := goredis.NewClient(&goredis.Options{Addr: srv.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	tests := []struct {
+		client goredis.UniversalClient
+		name   string
+	}{
+		{name: "redis client injected", client: client},
+		{name: "nil client (redis disabled)", client: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mod := NewModule(nil, WithRedis(tt.client))
+			if err := mod.Init(context.Background()); err != nil {
+				t.Fatalf("Init failed: %v", err)
+			}
+
+			svc, ok := mod.Service().(*Service)
+			if !ok {
+				t.Fatalf("Service() type = %T, want *Service", mod.Service())
+			}
+			if svc.redis != tt.client {
+				t.Fatalf("redis client = %v, want %v", svc.redis, tt.client)
+			}
+		})
 	}
 }

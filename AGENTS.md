@@ -16,7 +16,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - After rename: verify with `go build ./... && go test -race ./...`, `docker build .`, `./<new-binary> --version`.
 - For cross-compilation, override `GOOS`/`GOARCH` on make invocations.
 - Optimize size with `-w -s`; avoid removing if debug symbols needed locally.
-- Local stack helpers: `make compose-up`, `make compose-down`, `make compose-restart` (Postgres + migrations).
+- Local stack helpers: `make compose-up`, `make compose-down`, `make compose-restart` (Postgres + migrations + Redis).
 
 ## Testing guidance
 - Place tests alongside code (`*_test.go`).
@@ -331,6 +331,15 @@ websocket:
 - Use `RegisterCustomHandler(msgType, handler)` for modular handler registration.
 - Access service layer via `h.service` for business logic in handlers.
 - See `docs/WEBSOCKET_GUIDE.md` for detailed patterns.
+
+### Redis Module
+- Optional; enabled via `redis.enabled=true`. Config: `config.RedisConfig` (`redis.*` keys: address, username, password, db,
+  pool_size, min_idle_conns, dial/read/write_timeout, tls.enabled, tls.ca_file, tls.server_name), defaults in `config/init.go`.
+- Module: `internal/redis/` (go-redis v9). Init PINGs (fails startup if unreachable); HealthCheck PINGs; Stop closes (idempotent).
+- Registered by `app.registerRedis()` (infrastructure, before service); returns `redis.UniversalClient` or nil when disabled.
+- Injected via options: `service.WithRedis(client)`, `httpmod.WithRedis(client)`; always nil-check before use.
+- TLS always verifies the server certificate (system roots or `tls.ca_file`); no insecure-skip option.
+- Tests: `github.com/alicebob/miniredis/v2` (in-process); docker-compose has a `redis` service for local dev.
 
 ### Repository Layer with go-pg
 - Repository module wraps `*pg.DB` connection and implements `IRepository` interface.
