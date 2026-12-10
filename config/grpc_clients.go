@@ -88,4 +88,21 @@ func setGRPCClientDefaults(prefix string, enabled bool) {
 	viper.SetDefault(prefix+".keep_alive.time", "10s")
 	viper.SetDefault(prefix+".keep_alive.timeout", "1s")
 	viper.SetDefault(prefix+".keep_alive.permit_without_stream", true)
+	setTLSDefaults(prefix+".tls", false)
+}
+
+// setTLSDefaults sets TLS defaults under the given key prefix (e.g. "grpc.tls").
+// TLS is off (plaintext). When enabled, servers require client certificates
+// (mTLS) by default; server_name only applies to clients.
+func setTLSDefaults(prefix string, server bool) {
+	viper.SetDefault(prefix+".enabled", false)
+	viper.SetDefault(prefix+".cert_file", "")
+	viper.SetDefault(prefix+".key_file", "")
+	viper.SetDefault(prefix+".ca_file", "")
+	if server {
+		viper.SetDefault(prefix+".require_client_cert", true)
+	} else {
+		viper.SetDefault(prefix+".server_name", "")
+	}
+	viper.SetDefault(prefix+".reload_interval", "30s")
 }

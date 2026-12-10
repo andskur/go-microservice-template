@@ -156,6 +156,13 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Access: `*grpcclient.Clients` (`Conn(name)`, `Names()`; nil-safe) injected via `SetGRPCClients` into HTTP and gRPC modules; `app.GRPCClients()`.
 - Health fails only when the connection is missing or shut down, not when the peer is unreachable.
 
+### gRPC TLS / mTLS
+- Shared `config.TLSConfig` (`enabled`, `cert_file`, `key_file`, `ca_file`, `require_client_cert` (server, default true), `server_name` (clients), `reload_interval` (default "30s")) under `grpc.tls`, `grpc_client.tls`, `grpc_clients.<name>.tls`; off (plaintext) by default; defaults via `setTLSDefaults`.
+- `pkg/tlsreload`: transport-agnostic `Reloader` (re-reads cert/key/CA on handshake at most once per interval, content-compared, keeps previous material on errors); `ServerConfig(clientAuth, nextProtos...)` uses `GetConfigForClient`, `ClientConfig(serverName)` uses `GetClientCertificate`. TLS 1.2 minimum.
+- `internal/tlsconfig`: validates `config.TLSConfig` and builds reloaders (`NewServerReloader`, `NewClientReloader`, `ClientAuth`); validation errors fail Init.
+- gRPC server: `serverCredentials` in `internal/grpc/server.go`; clients: `transportCredentials` in `internal/grpcclient/credentials.go` (per-handshake TLS config), used by `DialOptions`.
+- Tests generate certs with `pkg/tlsreload/tlstest` into `t.TempDir()`; no fixtures committed.
+
 ### gRPC Client Patterns
 - Location: hybrid - pure gRPC client in `pkg/<servicename>/`, module wrapper in `internal/grpcclient/`.
 - Separation: pkg works with proto types only; module handles proto ↔ domain conversions at boundary.

@@ -264,6 +264,14 @@ conexiones con `clients.Conn("billing")` (conjunto `grpcclient.Clients` inyectad
 todas se crean con el marcador compartido `grpcclient.Dial`. El `grpc_client` único sigue funcionando igual;
 para migrar, mueve su configuración a `grpc_clients.<nombre>`.
 
+**TLS / mTLS:** el texto plano es el predeterminado. El servidor (`grpc.tls`), `grpc_client.tls` y cada
+`grpc_clients.<nombre>.tls` aceptan `enabled` (false), `cert_file`, `key_file`, `ca_file`,
+`require_client_cert` (solo servidor, true; requiere `ca_file`), `server_name` (solo clientes) y
+`reload_interval` ("30s"). Los certificados y el bundle de CA se recargan desde disco cuando cambian
+(rotación de cert-manager), sin reiniciar. TLS 1.2 como mínimo; una configuración inválida falla al
+arrancar. Variables: `GRPC_TLS_ENABLED`, `GRPC_TLS_CERT_FILE`, `GRPC_CLIENTS_<NOMBRE>_TLS_CA_FILE`, etc.
+Detalles en [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
+
 **Patrones de integración de manejadores:**
 
 La plantilla demuestra la obtención desde el servicio externo únicamente. Los patrones alternativos están documentados en el código del manejador:

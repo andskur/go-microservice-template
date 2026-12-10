@@ -117,7 +117,7 @@ grpcurl -plaintext localhost:9090 grpc.health.v1.Health/Check
 ## Calling Other Services (gRPC clients)
 
 Outgoing connections are configured in one place, `grpcclient.Dial(cfg, extraOpts...)`
-(`internal/grpcclient/dial.go`): transport credentials, keep-alive and a unary interceptor that applies
+(`internal/grpcclient/dial.go`): transport credentials (TLS from `cfg.TLS`), keep-alive and a unary interceptor that applies
 `timeout` to calls without a deadline. Use it for every peer.
 
 Named clients (`grpc_clients.<name>`) are one module each (`grpc-client-<name>`):
@@ -145,8 +145,65 @@ billing := billingpb.NewBillingServiceClient(conn)
 The older single `grpc_client` (userservice example with domain conversions, `IClient`) still works and
 uses the same dialer. See README for all keys and the migration note.
 
+## TLS and mTLS
+
+TLS is optional for the server and for every client; plaintext stays the default for local development.
+The same `tls` block is used by the server (`grpc.tls`), the single client (`grpc_client.tls`) and every
+named client (`grpc_clients.<name>.tls`):
+
+| Key | Default | Applies to | Meaning |
+|-----|---------|------------|---------|
+| `tls.enabled` | `false` | all | Turn TLS on |
+| `tls.cert_file` | `""` | all | PEM certificate chain (required for the server; client certificate for mTLS) |
+| `tls.key_file` | `""` | all | PEM private key (set together with `cert_file`) |
+| `tls.ca_file` | `""` | all | CA bundle to verify the peer. Server: verifies client certs. Client: verifies the server (system roots when empty) |
+| `tls.require_client_cert` | `true` | server | Require and verify client certificates (mTLS); needs `ca_file`. When false, a client cert is verified only if sent and `ca_file` is set |
+| `tls.server_name` | `""` | clients | Expected server name (defaults to the host of `address`) |
+| `tls.reload_interval` | `30s` | all | How often files are re-checked on handshake (`0s` = every handshake) |
+
+```yaml
+grpc:
+  enabled: true
+  tls:
+    enabled: true
+    cert_file: /etc/tls/tls.crt   # cert-manager secret mount
+    key_file: /etc/tls/tls.key
+    ca_file: /etc/tls/ca.crt
+    require_client_cert: true
+
+grpc_clients:
+  billing:
+    address: billing:9090
+    tls:
+      enabled: true
+      cert_file: /etc/tls/tls.crt
+      key_file: /etc/tls/tls.key
+      ca_file: /etc/tls/ca.crt
+```
+
+Env: `GRPC_TLS_ENABLED`, `GRPC_TLS_CERT_FILE`, `GRPC_CLIENT_TLS_CA_FILE`, `GRPC_CLIENTS_BILLING_TLS_ENABLED`, ...
+
+Behavior:
+- Minimum TLS 1.2; TLS 1.3 is negotiated whenever both sides support it.
+- Settings are validated at Init: TLS enabled with missing or unreadable files, a cert without its key, or
+  `require_client_cert` without `ca_file` fails startup.
+- **Certificate reload without restart.** `pkg/tlsreload` re-reads the certificate, key and CA bundle at most
+  once per `reload_interval`, on handshake, and swaps them in when their content changed. This covers
+  short-lived cert-manager certificates and Kubernetes secret mounts (updated by a symlink swap). The server
+  uses `GetConfigForClient`, so each new handshake gets the current certificate and client CA pool. Clients
+  build their TLS config per handshake (current client certificate and root CAs). Existing connections keep
+  their certificate until they reconnect. A broken intermediate state, such as a new cert with the old key,
+  keeps the previous material and logs a warning.
+- `pkg/tlsreload` and `internal/tlsconfig` do not depend on gRPC; reuse them for other transports
+  (`Reloader.ServerConfig(clientAuth, "h2", "http/1.1")` for HTTPS).
+
+Probe a TLS server:
+```bash
+grpcurl -cacert ca.crt -cert tls.crt -key tls.key localhost:9090 list
+```
+
 ## Production Notes
 - Keep health checks fast (<2s).
 - Adjust keep-alives and message sizes via config if needed.
-- Enable TLS/mTLS by extending `GRPCConfig` (not included by default).
+- Enable TLS/mTLS with `grpc.tls.*` and the clients' `tls.*` keys (see [TLS and mTLS](#tls-and-mtls)); plaintext is the default.
 - For metrics/tracing, add interceptors later (kept minimal here).

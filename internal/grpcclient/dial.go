@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 
 	"microservice-template/config"
@@ -35,8 +34,9 @@ func Dial(cfg *config.GRPCClientConfig, extra ...grpc.DialOption) (*grpc.ClientC
 }
 
 // DialOptions validates cfg and returns the standard dial options:
-// transport credentials, keep-alive and a unary interceptor that applies
-// cfg.Timeout to calls whose context has no deadline yet.
+// transport credentials (TLS per cfg.TLS with certificate reload, plaintext
+// by default), keep-alive and a unary interceptor that applies cfg.Timeout to
+// calls whose context has no deadline yet.
 func DialOptions(cfg *config.GRPCClientConfig) ([]grpc.DialOption, error) {
 	if cfg == nil {
 		return nil, errors.New("grpc client config is nil")
@@ -50,8 +50,13 @@ func DialOptions(cfg *config.GRPCClientConfig) ([]grpc.DialOption, error) {
 		return nil, err
 	}
 
+	creds, err := transportCredentials(cfg.TLS)
+	if err != nil {
+		return nil, err
+	}
+
 	opts := []grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(creds),
 		grpc.WithChainUnaryInterceptor(defaultTimeoutInterceptor(timeout)),
 	}
 

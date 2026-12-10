@@ -136,6 +136,37 @@ func TestRegisterGRPCClientDefaults_FileWithEnvOverride(t *testing.T) {
 	}
 }
 
+func TestTLSDefaultsAndEnv(t *testing.T) {
+	resetViperWithEnv(t)
+	t.Setenv(GRPCClientNamesEnv, "billing")
+	t.Setenv("GRPC_CLIENTS_BILLING_ADDRESS", "billing:9090")
+	t.Setenv("GRPC_CLIENTS_BILLING_TLS_ENABLED", "true")
+	t.Setenv("GRPC_CLIENTS_BILLING_TLS_CA_FILE", "/etc/tls/ca.crt")
+	t.Setenv("GRPC_TLS_CERT_FILE", "/etc/tls/tls.crt")
+
+	if err := RegisterGRPCClientDefaults(); err != nil {
+		t.Fatalf("RegisterGRPCClientDefaults: %v", err)
+	}
+
+	var cfg Scheme
+	if err := viper.Unmarshal(&cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+
+	server := cfg.GRPC.TLS
+	if server == nil || server.Enabled || !server.RequireClientCert || server.ReloadInterval != "30s" ||
+		server.CertFile != "/etc/tls/tls.crt" {
+		t.Fatalf("unexpected grpc.tls: %+v", server)
+	}
+	if single := cfg.GRPCClient.TLS; single == nil || single.Enabled || single.RequireClientCert {
+		t.Fatalf("unexpected grpc_client.tls: %+v", single)
+	}
+	billing := cfg.GRPCClients["billing"].TLS
+	if billing == nil || !billing.Enabled || billing.CAFile != "/etc/tls/ca.crt" || billing.ReloadInterval != "30s" {
+		t.Fatalf("unexpected grpc_clients.billing.tls: %+v", billing)
+	}
+}
+
 func TestGRPCClientsOffByDefault(t *testing.T) {
 	resetViperWithEnv(t)
 	t.Setenv(GRPCClientNamesEnv, "")

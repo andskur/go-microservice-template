@@ -294,6 +294,28 @@ The single `grpc_client` (userservice example with domain conversions) keeps wor
 move its settings to `grpc_clients.<name>` and build your service's stub on `Clients.Conn("<name>")`;
 keep `grpc_client` only if you use the bundled `IClient` example.
 
+**TLS / mTLS (server and clients):**
+
+Plaintext is the default. The gRPC server (`grpc.tls`), the single client (`grpc_client.tls`) and each
+named client (`grpc_clients.<name>.tls`) accept the same block:
+
+- `tls.enabled` (default: false)
+- `tls.cert_file`, `tls.key_file` - PEM certificate and key (required for the server; client certificate for mTLS)
+- `tls.ca_file` - CA bundle to verify the peer (clients fall back to system roots when empty)
+- `tls.require_client_cert` - server only (default: true); requires `ca_file`
+- `tls.server_name` - clients only; expected server name (default: host of `address`)
+- `tls.reload_interval` - how often files are re-checked on handshake (default: "30s")
+
+```bash
+export GRPC_TLS_ENABLED=true
+export GRPC_TLS_CERT_FILE=/etc/tls/tls.crt GRPC_TLS_KEY_FILE=/etc/tls/tls.key GRPC_TLS_CA_FILE=/etc/tls/ca.crt
+export GRPC_CLIENTS_BILLING_TLS_ENABLED=true GRPC_CLIENTS_BILLING_TLS_CA_FILE=/etc/tls/ca.crt
+```
+
+Certificates and the CA bundle are reloaded from disk when they change (cert-manager rotation, secret
+symlink swaps), so new handshakes use them without a restart. TLS 1.2 is the minimum. Invalid settings
+fail at startup. See [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
+
 **Handler integration patterns:**
 
 The template demonstrates fetching from external service only. Alternative patterns are documented in handler code:

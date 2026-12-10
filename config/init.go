@@ -39,6 +39,7 @@ func setDefaults() {
 	viper.SetDefault("grpc.max_send_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.max_recv_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.num_stream_workers", 0)
+	setTLSDefaults("grpc.tls", true)
 
 	// gRPC Client module defaults
 	viper.SetDefault("grpc_client.address", "localhost:9090")
