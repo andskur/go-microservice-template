@@ -269,7 +269,7 @@ grpc_clients:
 - `grpc_clients.<name>.keep_alive.timeout` - Keep-alive timeout (default: "1s")
 - `grpc_clients.<name>.keep_alive.permit_without_stream` - Send pings without streams (default: true)
 
-Client names are lowercase letters, digits and `_`, starting with a letter (`^[a-z][a-z0-9_]*$`) and not ending in `_keep_alive`, so they map to env names unambiguously. An unknown field stops startup with an error, both in env (e.g. a typo like `GRPC_CLIENTS_WAITLIST_ADDR`) and in the config file (e.g. `grpc_clients.waitlist.timout`). Connections are plaintext for now (mTLS: template issue #25). The health check reports a client as unhealthy only when it is not initialized or shut down, not while the peer is unreachable, so one peer being down does not take this service out of rotation; calls fail with `Unavailable` instead.
+Client names are lowercase letters, digits and `_`, starting with a letter (`^[a-z][a-z0-9_]*$`) and not ending in `_keep_alive` or `_tls`, so they map to env names unambiguously. An unknown field stops startup with an error, both in env (e.g. a typo like `GRPC_CLIENTS_WAITLIST_ADDR`) and in the config file (e.g. `grpc_clients.waitlist.timout`, or `grpc_clients.waitlist.tls.bogus` / `GRPC_CLIENTS_WAITLIST_TLS_BOGUS`). Connections are plaintext unless `tls.enabled` is set (see TLS / mTLS below). The health check reports a client as unhealthy only when it is not initialized or shut down, not while the peer is unreachable, so one peer being down does not take this service out of rotation; calls fail with `Unavailable` instead.
 
 **Using a client:**
 ```go
@@ -282,6 +282,28 @@ httpModule := httpmod.NewModule(app.config.HTTP, app.svc, waitlist)
 ```
 
 **Migrating from `grpc_client`:** the single `grpc_client.*` block (`GRPC_CLIENT_ENABLED`, `GRPC_CLIENT_ADDRESS`, ...) still works but is deprecated: when enabled it is registered as the named client `users` (unless `grpc_clients.users` is also set, which wins) and a warning is logged. Replace `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` with `GRPC_CLIENTS_USERS_ADDRESS=x` (and `GRPC_CLIENT_<FIELD>` with `GRPC_CLIENTS_USERS_<FIELD>`). In code, `grpcclient.NewModule(cfg)` is now `grpcclient.NewModule(name, cfg)`; `grpcclient.IClient` no longer has lifecycle methods (the `Module` has them) and is implemented by `grpcclient.UserClient`. The module name, which is also the health check key, changes from `grpc-client` to `grpc-client:users` (one `grpc-client:<name>` per client); update anything that matches on it, such as alerts or `/health` consumers.
+
+**TLS / mTLS (server and clients):**
+
+Plaintext is the default. The gRPC server (`grpc.tls`), the single client (`grpc_client.tls`) and each
+named client (`grpc_clients.<name>.tls`) accept the same block:
+
+- `tls.enabled` (default: false)
+- `tls.cert_file`, `tls.key_file` - PEM certificate and key (required for the server; client certificate for mTLS)
+- `tls.ca_file` - CA bundle to verify the peer (clients fall back to system roots when empty)
+- `tls.require_client_cert` - server only (default: true); requires `ca_file`
+- `tls.server_name` - clients only; expected server name (default: host of `address`)
+- `tls.reload_interval` - how often files are re-checked on handshake (default: "30s")
+
+```bash
+export GRPC_TLS_ENABLED=true
+export GRPC_TLS_CERT_FILE=/etc/tls/tls.crt GRPC_TLS_KEY_FILE=/etc/tls/tls.key GRPC_TLS_CA_FILE=/etc/tls/ca.crt
+export GRPC_CLIENTS_BILLING_TLS_ENABLED=true GRPC_CLIENTS_BILLING_TLS_CA_FILE=/etc/tls/ca.crt
+```
+
+Certificates and the CA bundle are reloaded from disk when they change (cert-manager rotation, secret
+symlink swaps), so new handshakes use them without a restart. TLS 1.2 is the minimum. Invalid settings
+fail at startup, and so do unknown keys under `grpc_clients.<name>.tls` (file and env) and `grpc.tls` (file). See [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
 
 **Handler integration patterns:**
 

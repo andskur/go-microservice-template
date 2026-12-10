@@ -39,6 +39,7 @@ func setDefaults() {
 	viper.SetDefault("grpc.max_send_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.max_recv_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.num_stream_workers", 0)
+	setTLSDefaults("grpc.tls", grpcServerTLSDefaults)
 
 	// Named gRPC clients (grpc_clients.<name>.*) get their defaults per name in
 	// RegisterGRPCClients, once the names are known from the config file and env.
@@ -50,6 +51,7 @@ func setDefaults() {
 	viper.SetDefault("grpc_client.keep_alive.time", "10s")
 	viper.SetDefault("grpc_client.keep_alive.timeout", "1s")
 	viper.SetDefault("grpc_client.keep_alive.permit_without_stream", true)
+	setTLSDefaults("grpc_client.tls", clientTLSDefaults)
 
 	// HTTP module defaults
 	viper.SetDefault("http.enabled", false)

@@ -82,6 +82,9 @@ func initializeConfig(cmd *cobra.Command, cfg *config.Scheme) error {
 	if err := config.RegisterGRPCClients(os.Environ()); err != nil {
 		return fmt.Errorf("register grpc clients: %w", err)
 	}
+	if err := config.CheckGRPCServerTLSKeys(); err != nil {
+		return fmt.Errorf("check grpc server tls: %w", err)
+	}
 
 	bindFlags(cmd)
 

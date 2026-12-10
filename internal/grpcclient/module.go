@@ -15,7 +15,6 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 
 	"microservice-template/config"
@@ -94,12 +93,16 @@ func (m *Module) Init(ctx context.Context) error {
 	return nil
 }
 
-// dialOptions builds the connection options from the client config.
+// dialOptions builds the connection options from the client config. It is the
+// single place where a client's transport credentials are set.
 func dialOptions(cfg *config.GRPCClientConfig) ([]grpc.DialOption, error) {
-	opts := []grpc.DialOption{
-		// Plaintext. mTLS for clients is tracked separately (template issue #25).
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	// TLS / mTLS per cfg.TLS with certificate reload; plaintext when disabled.
+	// Missing or invalid certificate files fail here, so at Init.
+	creds, err := transportCredentials(cfg.TLS)
+	if err != nil {
+		return nil, err
 	}
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
 
 	if cfg.Timeout != "" {
 		timeout, err := time.ParseDuration(cfg.Timeout)

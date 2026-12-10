@@ -127,10 +127,80 @@ export GRPC_CLIENTS_ORACLE_ADDRESS=oracle:9090
 waitlist, err := grpcclient.Client(app.GRPCClients(), "waitlist", waitlistv1.NewWaitlistServiceClient)
 ```
 
-Each client is its own module (`grpc-client:<name>`) with its own health check. See the gRPC Client Module Pattern in [MODULE_DEVELOPMENT.md](./MODULE_DEVELOPMENT.md#grpc-client-module-pattern) and the README for all options.
+Each client is its own module (`grpc-client:<name>`) with its own health check. Its transport credentials
+(TLS from `grpc_clients.<name>.tls`, see below), keep-alive and default timeout are all set in one place,
+`dialOptions` in `internal/grpcclient/module.go`. See the gRPC Client Module Pattern in [MODULE_DEVELOPMENT.md](./MODULE_DEVELOPMENT.md#grpc-client-module-pattern) and the README for all options.
+
+## TLS and mTLS
+
+TLS is optional for the server and for every client; plaintext stays the default for local development.
+The same `tls` block is used by the server (`grpc.tls`), every named client (`grpc_clients.<name>.tls`)
+and the deprecated single client (`grpc_client.tls`). Each client has its own block, so each peer can have
+its own `server_name` and files:
+
+| Key | Default | Applies to | Meaning |
+|-----|---------|------------|---------|
+| `tls.enabled` | `false` | all | Turn TLS on |
+| `tls.cert_file` | `""` | all | PEM certificate chain (required for the server; client certificate for mTLS) |
+| `tls.key_file` | `""` | all | PEM private key (set together with `cert_file`) |
+| `tls.ca_file` | `""` | all | CA bundle to verify the peer. Server: verifies client certs. Client: verifies the server (system roots when empty) |
+| `tls.require_client_cert` | `true` | server | Require and verify client certificates (mTLS); needs `ca_file`. When false, a client cert is verified only if sent and `ca_file` is set |
+| `tls.server_name` | `""` | clients | Expected server name (defaults to the host of `address`) |
+| `tls.reload_interval` | `30s` | all | How often files are re-checked on handshake (`0s` = every handshake) |
+
+```yaml
+grpc:
+  enabled: true
+  tls:
+    enabled: true
+    cert_file: /etc/tls/tls.crt   # cert-manager secret mount
+    key_file: /etc/tls/tls.key
+    ca_file: /etc/tls/ca.crt
+    require_client_cert: true
+
+grpc_clients:
+  billing:
+    address: billing:9090
+    tls:
+      enabled: true
+      cert_file: /etc/tls/tls.crt
+      key_file: /etc/tls/tls.key
+      ca_file: /etc/tls/ca.crt
+```
+
+Env: `GRPC_TLS_ENABLED`, `GRPC_TLS_CERT_FILE`, `GRPC_CLIENTS_BILLING_TLS_ENABLED`,
+`GRPC_CLIENTS_BILLING_TLS_SERVER_NAME`, `GRPC_CLIENT_TLS_CA_FILE` (deprecated single client), ...
+
+Strict keys:
+- `grpc_clients.<name>.tls` accepts only the client keys above. An unknown key (a typo, or the server-only
+  `require_client_cert`) is rejected at startup, both in the file (`grpc_clients.billing.tls.bogus`) and in
+  env (`GRPC_CLIENTS_BILLING_TLS_BOGUS`).
+- Client names must not end in `_tls` (nor `_keep_alive`): `GRPC_CLIENTS_X_TLS_ENABLED` would otherwise be
+  both client `x_tls` field `enabled` and client `x` field `tls.enabled`.
+- `grpc.tls` in the config file accepts only the server keys; the client-only `server_name` and unknown keys
+  are rejected. `server_name` on a server and `require_client_cert` on a client also fail Init.
+
+Behavior:
+- Minimum TLS 1.2; TLS 1.3 is negotiated whenever both sides support it.
+- Settings are validated at Init: TLS enabled with missing or unreadable files, a cert without its key, or
+  `require_client_cert` without `ca_file` fails startup.
+- **Certificate reload without restart.** `pkg/tlsreload` re-reads the certificate, key and CA bundle at most
+  once per `reload_interval`, on handshake, and swaps them in when their content changed. This covers
+  short-lived cert-manager certificates and Kubernetes secret mounts (updated by a symlink swap). The server
+  uses `GetConfigForClient`, so each new handshake gets the current certificate and client CA pool. Clients
+  build their TLS config per handshake (current client certificate and root CAs). Existing connections keep
+  their certificate until they reconnect. A broken intermediate state, such as a new cert with the old key,
+  keeps the previous material and logs a warning.
+- `pkg/tlsreload` and `internal/tlsconfig` do not depend on gRPC; reuse them for other transports
+  (`Reloader.ServerConfig(clientAuth, "h2", "http/1.1")` for HTTPS).
+
+Probe a TLS server:
+```bash
+grpcurl -cacert ca.crt -cert tls.crt -key tls.key localhost:9090 list
+```
 
 ## Production Notes
 - Keep health checks fast (<2s).
 - Adjust keep-alives and message sizes via config if needed.
-- Enable TLS/mTLS by extending `GRPCConfig` (not included by default).
+- Enable TLS/mTLS with `grpc.tls.*` and the clients' `tls.*` keys (see [TLS and mTLS](#tls-and-mtls)); plaintext is the default.
 - For metrics/tracing, add interceptors later (kept minimal here).

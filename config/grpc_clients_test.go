@@ -193,9 +193,39 @@ func TestRegisterGRPCClients_Errors(t *testing.T) {
 			want: "config grpc_clients.waitlist.keep_alive.tme: unknown gRPC client setting",
 		},
 		{
-			name: "file unsupported block",
-			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    tls:\n      enabled: true\n",
-			want: "unknown gRPC client setting",
+			name: "file unknown tls field",
+			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    tls:\n      enabled: true\n      bogus: x\n",
+			want: "config grpc_clients.waitlist.tls.bogus: unknown gRPC client setting",
+		},
+		{
+			name: "file server-only tls field on a client",
+			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    tls:\n      require_client_cert: true\n",
+			want: "config grpc_clients.waitlist.tls.require_client_cert: unknown gRPC client setting",
+		},
+		{
+			name: "file tls without a map",
+			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    tls: true\n",
+			want: "config grpc_clients.waitlist.tls: unknown gRPC client setting",
+		},
+		{
+			name: "file name ending in _tls",
+			yaml: "grpc_clients:\n  peer_tls:\n    address: x:1\n",
+			want: "must not end in \"_tls\"",
+		},
+		{
+			name:    "env unknown tls field",
+			environ: []string{"GRPC_CLIENTS_WAITLIST_TLS_BOGUS=x"},
+			want:    "env GRPC_CLIENTS_WAITLIST_TLS_BOGUS: unknown gRPC client setting",
+		},
+		{
+			name:    "env server-only tls field on a client",
+			environ: []string{"GRPC_CLIENTS_WAITLIST_TLS_REQUIRE_CLIENT_CERT=true"},
+			want:    "unknown gRPC client setting",
+		},
+		{
+			name:    "env name ending in _tls",
+			environ: []string{"GRPC_CLIENTS_PEER_TLS_ADDRESS=x:1"},
+			want:    "must not end in \"_tls\"",
 		},
 		{
 			name: "file client without a map",
@@ -231,6 +261,13 @@ func TestGRPCClientNameFromEnv(t *testing.T) {
 		{"WAITLIST_KEEP_ALIVE_TIME", "waitlist", true},
 		{"WAITLIST_KEEP_ALIVE_TIMEOUT", "waitlist", true},
 		{"WAITLIST_KEEP_ALIVE_PERMIT_WITHOUT_STREAM", "waitlist", true},
+		{"WAITLIST_TLS_ENABLED", "waitlist", true},
+		{"WAITLIST_TLS_CERT_FILE", "waitlist", true},
+		{"WAITLIST_TLS_KEY_FILE", "waitlist", true},
+		{"WAITLIST_TLS_CA_FILE", "waitlist", true},
+		{"WAITLIST_TLS_SERVER_NAME", "waitlist", true},
+		{"WAITLIST_TLS_RELOAD_INTERVAL", "waitlist", true},
+		{"WAITLIST_TLS_BOGUS", "", false},
 		{"USER_PROFILE_ADDRESS", "user_profile", true},
 		{"ADDRESS", "", false},
 		{"WAITLIST_PORT", "", false},
@@ -337,6 +374,103 @@ func TestEnabledGRPCClients(t *testing.T) {
 				if got[name] == nil || got[name].Address != addr {
 					t.Fatalf("client %q: got %+v, want address %q", name, got[name], addr)
 				}
+			}
+		})
+	}
+}
+
+func TestGRPCClients_TLSFromFileAndEnv(t *testing.T) {
+	yaml := `
+grpc:
+  tls:
+    enabled: true
+    cert_file: /etc/tls/tls.crt
+grpc_clients:
+  oracle:
+    address: oracle:9090
+    tls:
+      enabled: true
+      ca_file: /etc/tls/ca.crt
+      server_name: oracle.staging-cherrychef.svc
+  plain:
+    address: plain:9090
+`
+	environ := setEnv(t, map[string]string{
+		"GRPC_CLIENTS_ORACLE_TLS_CERT_FILE":       "/etc/tls/tls.crt",
+		"GRPC_CLIENTS_ORACLE_TLS_KEY_FILE":        "/etc/tls/tls.key",
+		"GRPC_CLIENTS_ORACLE_TLS_RELOAD_INTERVAL": "10s",
+		"GRPC_CLIENTS_WAITLIST_ADDRESS":           "waitlist:9090",
+		"GRPC_CLIENTS_WAITLIST_TLS_ENABLED":       "true",
+		"GRPC_CLIENTS_WAITLIST_TLS_CA_FILE":       "/etc/tls/ca.crt",
+		"GRPC_CLIENTS_WAITLIST_TLS_SERVER_NAME":   "waitlist.staging-cherrychef.svc",
+		"GRPC_TLS_KEY_FILE":                       "/etc/tls/tls.key",
+		"GRPC_CLIENT_TLS_CA_FILE":                 "/etc/tls/legacy-ca.crt",
+	})
+
+	cfg, err := loadScheme(t, yaml, environ)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	server := cfg.GRPC.TLS
+	if server == nil || !server.Enabled || !server.RequireClientCert || server.CertFile != "/etc/tls/tls.crt" ||
+		server.KeyFile != "/etc/tls/tls.key" || server.ReloadInterval != DefaultTLSReloadInterval {
+		t.Fatalf("grpc.tls: got %+v", server)
+	}
+
+	oracle := cfg.GRPCClients["oracle"].TLS
+	if oracle == nil || !oracle.Enabled || oracle.CAFile != "/etc/tls/ca.crt" ||
+		oracle.ServerName != "oracle.staging-cherrychef.svc" || oracle.CertFile != "/etc/tls/tls.crt" ||
+		oracle.KeyFile != "/etc/tls/tls.key" || oracle.ReloadInterval != "10s" || oracle.RequireClientCert {
+		t.Fatalf("oracle tls (file + env): got %+v", oracle)
+	}
+
+	waitlist := cfg.GRPCClients["waitlist"].TLS
+	if waitlist == nil || !waitlist.Enabled || waitlist.CAFile != "/etc/tls/ca.crt" ||
+		waitlist.ServerName != "waitlist.staging-cherrychef.svc" || waitlist.ReloadInterval != DefaultTLSReloadInterval {
+		t.Fatalf("waitlist tls (env only): got %+v", waitlist)
+	}
+
+	plain := cfg.GRPCClients["plain"].TLS
+	if plain == nil || plain.Enabled || plain.ReloadInterval != DefaultTLSReloadInterval {
+		t.Fatalf("plain tls: expected defaults (disabled), got %+v", plain)
+	}
+
+	legacy := cfg.GRPCClient.TLS
+	if legacy == nil || legacy.Enabled || legacy.CAFile != "/etc/tls/legacy-ca.crt" {
+		t.Fatalf("grpc_client.tls: got %+v", legacy)
+	}
+}
+
+func TestCheckGRPCServerTLSKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{name: "no tls block"},
+		{name: "valid keys", yaml: "grpc:\n  tls:\n    enabled: true\n    cert_file: a\n    key_file: b\n" +
+			"    ca_file: c\n    require_client_cert: false\n    reload_interval: 0s\n"},
+		{name: "unknown key", yaml: "grpc:\n  tls:\n    enabled: true\n    cert_fle: a\n",
+			want: "config grpc.tls.cert_fle: unknown gRPC server TLS setting"},
+		{name: "client-only server_name", yaml: "grpc:\n  tls:\n    server_name: x\n",
+			want: "config grpc.tls.server_name: unknown gRPC server TLS setting"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := loadScheme(t, tt.yaml, nil); err != nil {
+				t.Fatalf("loadScheme: %v", err)
+			}
+			err := CheckGRPCServerTLSKeys()
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("expected error containing %q, got %v", tt.want, err)
 			}
 		})
 	}
