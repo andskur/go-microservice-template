@@ -17,7 +17,9 @@ GITVER_PKG:=$(GO_MODULE)/pkg/version
 GOOS=$(shell go env GOOS)
 GOARCH=$(shell go env GOARCH)
 
-# set git related vars for versioning (tolerate repos without tags or commits)
+# set git related vars for versioning (tolerate repos without tags or commits).
+# TAG is the version embedded in the binary (pkg/version); override it
+# with `make build TAG=v1.2.3` (the Dockerfile does this for `--build-arg VERSION`).
 TAG 		:= $(shell git describe --abbrev=0 --tags 2>/dev/null || true)
 COMMIT		:= $(shell git rev-parse HEAD 2>/dev/null || true)
 BRANCH		?= $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || true)

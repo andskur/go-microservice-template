@@ -519,6 +519,8 @@ Esta es una plantilla básica y genérica de microservicios en Go diseñada para
   - CI (`ci.yml`): en PRs y `main`, ejecuta `make lint`, `make test`, `make build` (Go 1.24) con caché de módulos.
   - Lanzamiento (`release.yml`): en `main`, vuelve a ejecutar lint/test/build, determina la siguiente etiqueta incremental (`v1`, `v2`, …), empuja la etiqueta y crea un lanzamiento en GitHub con notas autogeneradas (solo código fuente). Usa `GITHUB_TOKEN`; no se necesitan secretos adicionales.
 - Protección de ramas (recomendado): exige que las verificaciones de CI (`lint`, `test`, `build`) pasen antes de fusionar en `main` y limita pushes directos.
+- Imagen de release: tras crear la etiqueta `vX.Y.Z`, el job `image` construye la imagen con `--build-arg VERSION=vX.Y.Z`, verifica que `--version` muestre esa versión y la publica como `<imagen>:vX.Y.Z` (y `:latest`, salvo `IMAGE_TAG_LATEST=false`). Sin configuración publica en GHCR con `GITHUB_TOKEN`; para otro registro (p. ej. Alibaba Container Registry) define las variables `REGISTRY` e `IMAGE_NAME` y los secretos `REGISTRY_USERNAME` / `REGISTRY_PASSWORD` (si faltan, se omite con un aviso). `IMAGE_PUBLISH=false` lo desactiva. También es posible usar OIDC (`id-token: write`) en lugar de secretos; ver la sección CI/CD del README en inglés.
+- GitOps (opcional, desactivado): con `GITOPS_ENABLED=true`, `GITOPS_REPO`, `GITOPS_PATH`, `GITOPS_KEY` (por defecto `.image.tag`), `GITOPS_BRANCH` y el secreto `GITOPS_TOKEN`, actualiza la etiqueta de la imagen en el manifiesto de staging del repositorio de despliegue y hace commit y push.
 
 ## Versionamiento
 - `Makefile` inyecta nombre/etiqueta/commit/rama/remote/fecha de compilación en `pkg/version` vía ldflags.

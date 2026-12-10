@@ -403,7 +403,7 @@ websocket:
 - Binary name in Dockerfile COPY/ENTRYPOINT must match Makefile `APP` variable.
 - Current binary: `/microservice-template` (synced with `APP:=microservice-template`).
 - `make rename` updates Dockerfile automatically.
-- Build: `docker build -t microservice-template .`
+- Build: `docker build -t microservice-template .`; `--build-arg VERSION=vX.Y.Z` overrides the embedded version (`make build TAG=...`), otherwise it comes from `git describe` when `.git` is in the context.
 - Run: `docker run --rm microservice-template` (defaults to `serve`).
 - Best practices: use `.dockerignore` to reduce context; multi-stage keeps final image minimal.
 - Cross-compilation: override `GOOS`/`GOARCH` on `make build` before docker build if needed.
@@ -425,7 +425,11 @@ websocket:
 ## CI/CD
 - Workflows: `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
 - CI: lint/test/build on PRs and `main` via `make lint`, `make test`, `make build`.
-- Release: reruns lint/test/build, auto-tags incrementally (`v1`, `v2`, …), creates GitHub release on `main`.
+- Release: reruns lint/test/build, auto-tags semantically (`vX.Y.Z` from conventional commits), creates GitHub release on `main`, then publishes the Docker image as `<image>:vX.Y.Z` (+ `latest`) and optionally bumps a GitOps deploy repo.
+- Release image (`image-config` + `image` jobs): defaults to GHCR (`ghcr.io/<owner>/<repo>`) via `GITHUB_TOKEN` (`packages: write` on that job only). Repository variables: `IMAGE_PUBLISH` (`false` = off), `REGISTRY`, `IMAGE_NAME`, `IMAGE_TAG_LATEST` (`false` = no `latest`); secrets: `REGISTRY_USERNAME`, `REGISTRY_PASSWORD` (required for non-GHCR registries, e.g. Alibaba ACR; missing → skipped with a notice). OIDC: add `id-token: write` to the `image` job and a provider credentials step before login.
+- The image is built with `--build-arg VERSION=<tag>` and the job asserts `<binary> --version` reports the tag; the same tag is the Sentry release.
+- GitOps (`gitops` job, off unless `GITOPS_ENABLED=true`): `GITOPS_REPO`, `GITOPS_PATH`, `GITOPS_KEY` (yq path, default `.image.tag`), `GITOPS_BRANCH` (variables) and `GITOPS_TOKEN` (secret); `yq` sets the tag, then commit + push.
+- Actions are pinned by full commit SHA with a version comment; validate workflows with `actionlint`.
 - Branch protection recommended: require CI checks (`lint`, `test`, `build`) to pass before merging to `main` and limit direct pushes.
 
 ## Versioning

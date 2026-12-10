@@ -67,12 +67,12 @@ jobs:
           commits=$(git log "${last_tag}..HEAD" --format='%s' || true)
 
           bump="patch"
-          if echo "$commits" | grep -Eqi 'BREAKING CHANGE'; then
+          if grep -Eqi 'BREAKING CHANGE' <<< "$commits"; then
             bump="major"
-          elif echo "$commits" | grep -Eqi '^feat(\(|:|!|$)|^feature(\(|:|!|$)'; then
+          elif grep -Eqi '^feat(\(|:|!|$)|^feature(\(|:|!|$)' <<< "$commits"; then
             bump="minor"
           fi
-          if echo "$commits" | grep -Eq '^[a-zA-Z]+!:'; then
+          if grep -Eq '^[a-zA-Z]+!:' <<< "$commits"; then
             bump="major"
           fi
 
@@ -121,3 +121,198 @@ jobs:
           name: Release ${{ needs.prepare.outputs.next_tag }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Resolves where the image goes. Defaults to GHCR (ghcr.io/<owner>/<repo>)
+  # with GITHUB_TOKEN, so no configuration is needed. A custom registry
+  # (vars.REGISTRY) needs secrets.REGISTRY_USERNAME/REGISTRY_PASSWORD; without
+  # them publishing is skipped with a notice instead of failing.
+  image-config:
+    needs: prepare
+    if: vars.IMAGE_PUBLISH != 'false'
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      enabled: ${{ steps.cfg.outputs.enabled }}
+      registry: ${{ steps.cfg.outputs.registry }}
+      image: ${{ steps.cfg.outputs.image }}
+      auth: ${{ steps.cfg.outputs.auth }}
+    steps:
+      - name: Resolve registry configuration
+        id: cfg
+        shell: bash
+        env:
+          REGISTRY: ${{ vars.REGISTRY }}
+          IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+          HAS_USERNAME: ${{ secrets.REGISTRY_USERNAME != '' }}
+          HAS_PASSWORD: ${{ secrets.REGISTRY_PASSWORD != '' }}
+        run: |
+          registry="${REGISTRY:-ghcr.io}"
+          image_name="${IMAGE_NAME:-$GITHUB_REPOSITORY}"
+          image_name="${image_name,,}" # registries require lowercase repository names
+
+          if [ "$HAS_USERNAME" = "true" ] && [ "$HAS_PASSWORD" = "true" ]; then
+            auth="secrets"
+          elif [ "$registry" = "ghcr.io" ]; then
+            auth="github_token"
+          else
+            echo "::notice title=Image publishing skipped::vars.REGISTRY is '${registry}' but secrets.REGISTRY_USERNAME / secrets.REGISTRY_PASSWORD are not set."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          {
+            echo "enabled=true"
+            echo "registry=${registry}"
+            echo "image=${registry}/${image_name}"
+            echo "auth=${auth}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Publishing ${registry}/${image_name} (auth: ${auth})"
+
+  # Builds the image from the release tag, checks that the binary reports the
+  # release version, and pushes it as <image>:vX.Y.Z (and :latest unless
+  # vars.IMAGE_TAG_LATEST is 'false').
+  image:
+    needs: [prepare, image-config]
+    if: needs.image-config.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # GHCR push with GITHUB_TOKEN
+      # id-token: write # uncomment for OIDC-based registry logins (see README, CI/CD)
+    outputs:
+      image: ${{ needs.image-config.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      TAG: ${{ needs.prepare.outputs.next_tag }}
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.next_tag }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ needs.image-config.outputs.registry }}
+          username: ${{ needs.image-config.outputs.auth == 'secrets' && secrets.REGISTRY_USERNAME || github.actor }}
+          password: ${{ needs.image-config.outputs.auth == 'secrets' && secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ needs.image-config.outputs.image }}
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=${{ needs.prepare.outputs.next_tag }}
+            type=raw,value=latest,enable=${{ vars.IMAGE_TAG_LATEST != 'false' }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.next_tag }}
+
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: release-check:${{ needs.prepare.outputs.next_tag }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.next_tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify embedded version
+        shell: bash
+        run: |
+          out=$(docker run --rm "release-check:${TAG}" --version)
+          echo "$out"
+          if ! grep -qF " ${TAG}" <<< "$out"; then
+            echo "::error title=Version mismatch::binary does not report ${TAG}"
+            exit 1
+          fi
+
+      - name: Push image
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.next_tag }}
+          cache-from: type=gha
+
+      - name: Summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          {
+            echo "### Image published"
+            echo '```'
+            echo "$TAGS"
+            echo "digest: $DIGEST"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Optional GitOps bump (off unless vars.GITOPS_ENABLED == 'true'): sets the
+  # image tag in the staging manifest of a deploy repository and pushes it.
+  gitops:
+    needs: [prepare, image]
+    if: vars.GITOPS_ENABLED == 'true' && needs.image.result == 'success'
+    runs-on: ubuntu-latest
+    permissions: {} # the deploy repo is written with secrets.GITOPS_TOKEN
+    env:
+      TAG: ${{ needs.prepare.outputs.next_tag }}
+      IMAGE: ${{ needs.image.outputs.image }}
+    steps:
+      - name: Check configuration
+        id: check
+        shell: bash
+        env:
+          GITOPS_REPO: ${{ vars.GITOPS_REPO }}
+          GITOPS_PATH: ${{ vars.GITOPS_PATH }}
+          HAS_TOKEN: ${{ secrets.GITOPS_TOKEN != '' }}
+        run: |
+          if [ -z "$GITOPS_REPO" ] || [ -z "$GITOPS_PATH" ] || [ "$HAS_TOKEN" != "true" ]; then
+            echo "::notice title=GitOps bump skipped::set vars.GITOPS_REPO, vars.GITOPS_PATH and secrets.GITOPS_TOKEN."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout deploy repository
+        if: steps.check.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.GITOPS_REPO }}
+          ref: ${{ vars.GITOPS_BRANCH }}
+          token: ${{ secrets.GITOPS_TOKEN }}
+          path: deploy
+
+      - name: Bump staging image tag
+        if: steps.check.outputs.enabled == 'true'
+        working-directory: deploy
+        shell: bash
+        env:
+          FILE: ${{ vars.GITOPS_PATH }}
+          KEY: ${{ vars.GITOPS_KEY || '.image.tag' }}
+        run: |
+          # yq (mikefarah v4) is preinstalled on GitHub-hosted Ubuntu runners.
+          yq -i "${KEY} = strenv(TAG)" "$FILE"
+
+          if git diff --quiet; then
+            echo "::notice title=GitOps bump::${FILE} already at ${TAG}"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(staging): deploy ${IMAGE}:${TAG}"
+          git push
