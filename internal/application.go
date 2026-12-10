@@ -177,7 +177,9 @@ func (app *App) registerGRPCClients() error {
 	if err != nil {
 		return fmt.Errorf("grpc clients config: %w", err)
 	}
-	if legacy := app.config.GRPCClient; legacy != nil && legacy.Enabled {
+	// Warn only when the legacy block is what the "users" client actually uses
+	// (it is ignored when grpc_clients.users is declared).
+	if legacy := app.config.GRPCClient; legacy != nil && cfgs[grpcclientmod.UsersClientName] == legacy {
 		logger.Log().Warnf("grpc_client.* is deprecated; configure grpc_clients.%s.* instead",
 			grpcclientmod.UsersClientName)
 	}

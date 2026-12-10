@@ -15,6 +15,10 @@ var ErrClientNotConfigured = errors.New("grpc client not configured")
 
 // Clients is the set of named gRPC client modules. A nil *Clients is valid and
 // holds no clients.
+//
+// Clients is immutable after NewClients and safe for concurrent use: the map is
+// only read, and each Module guards its connection with its own lock. Adding a
+// method that changes the set (e.g. Add) would need a lock.
 type Clients struct {
 	modules map[string]*Module
 }
