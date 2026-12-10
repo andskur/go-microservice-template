@@ -1554,6 +1554,20 @@ grpc_client:
     permit_without_stream: true
 ```
 
+## NATS JetStream Module Pattern
+
+`internal/nats` is an infrastructure module with background workers:
+
+- Registered in `registerNATS` (before the service) and exposed via `app.NATS()` (nil when disabled); inject it
+  (or the `nats.Publisher` interface) into services/transports through constructors.
+- `Init` connects and creates/updates streams and consumers idempotently; `Start` runs one `Consume` loop per
+  worker for handlers registered with `RegisterHandler` (must happen before `Start`).
+- `Stop` stops consuming, waits for in-flight handlers with a `sync.WaitGroup` bounded by the stop context,
+  cancels the handler context if it expires, then drains the connection.
+- Tests use an embedded `nats-server` with JetStream (`StoreDir: t.TempDir()`, random port).
+
+See [NATS_GUIDE.md](./NATS_GUIDE.md).
+
 ## Troubleshooting
 
 ### Module not starting

@@ -86,6 +86,7 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Servidor gRPC | Servidor API gRPC | `grpc` | ✅ Implementado (habilitado cuando `grpc.enabled` es true) |
 | Cliente gRPC | Cliente de servicio externo para comunicación entre microservicios | `grpc_client` | ✅ Implementado (habilitado cuando `grpc_client.enabled` es true) |
 | WebSocket | Servidor WebSocket con pub/sub y gestión de salas | `websocket` | ✅ Implementado (habilitado cuando `websocket.enabled` es true) |
+| NATS JetStream | Trabajos y eventos: streams, publicador con reintentos, workers con consumidores pull durables | `nats` | ✅ Implementado (habilitado cuando `nats.enabled` es true) |
 
 ### Habilitar módulos
 
@@ -352,6 +353,16 @@ curl http://localhost:8081/health
 ```
 
 Para una guía detallada de desarrollo WebSocket, consulta [docs/WEBSOCKET_GUIDE.md](./docs/WEBSOCKET_GUIDE.md).
+
+### Configuración de NATS JetStream
+
+Módulo opcional para trabajos en segundo plano y eventos (`internal/nats`, deshabilitado por defecto; `NATS_ENABLED=true`,
+`NATS_URL=nats://localhost:4222`). Servidor local: `docker compose up -d nats`. En `Init` crea o actualiza los streams y
+consumidores durables definidos en el archivo de configuración (`nats.streams`, `nats.consumers`). `Publish` espera el ack
+del stream, reintenta con backoff y usa `Nats-Msg-Id` para deduplicar. `RegisterHandler` ejecuta workers: `nil` → Ack,
+error → Nak con retraso, `nats.Permanent(err)` o `max_deliver` alcanzado → Term. El contexto de trazas viaja en las
+cabeceras. Publicar después del commit puede perder el evento si el proceso muere entre ambos; usa un outbox
+transaccional si importa. Detalles y todas las claves en [docs/NATS_GUIDE.md](./docs/NATS_GUIDE.md).
 
 ### Agregar módulos personalizados
 

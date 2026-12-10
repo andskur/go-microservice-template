@@ -332,6 +332,17 @@ websocket:
 - Access service layer via `h.service` for business logic in handlers.
 - See `docs/WEBSOCKET_GUIDE.md` for detailed patterns.
 
+### NATS JetStream Module
+- Optional; enabled via `nats.enabled=true`. Config struct `config.NATSConfig` (`nats.*` keys), defaults in `config/init.go`.
+- Implementation: `internal/nats/` (package `nats`; import as `natsmod`, nats.go is imported as `natsgo`). Uses the `jetstream` package, not legacy `JetStreamContext`.
+- Keys: `url` (comma-separated), `name`, `user`/`password`/`token`/`creds_file`, `connect_timeout`, `reconnect_wait`, `max_reconnects` (-1 forever), `publish_timeout`, `publish_retries`, `publish_retry_wait`, `nak_delay`; lists `streams[]` (name, subjects, retention, max_age, storage, replicas, duplicates) and `consumers[]` (stream, durable, filter_subject, ack_wait, max_deliver, backoff, max_ack_pending, workers) are config-file only.
+- Init creates/updates streams and consumers (`CreateOrUpdateStream/Consumer`); registered in `registerNATS` (infrastructure, before service); `app.NATS()` is nil when disabled; inject `*nats.Module` or `nats.Publisher` via constructors.
+- `Publish(ctx, subject, data, opts...)`: retries with exponential backoff, same `Nats-Msg-Id` for every attempt (`WithMsgID` for a stable key). Publish-after-commit can lose the event if the process dies between commit and publish (outbox caveat, documented in `docs/NATS_GUIDE.md`).
+- Workers: `RegisterHandler(stream, durable, handler)` before Start. `nil` → Ack; error → NakWithDelay (consumer backoff or `nak_delay`); `nats.Permanent(err)`, panic, or `max_deliver` reached → Term. Handlers must not ack themselves.
+- Trace context: injected/extracted via `otel.GetTextMapPropagator()` in message headers; consumer span from global tracer.
+- HealthCheck: connection status CONNECTED. docker-compose has a `nats` service (`-js`, monitoring 8222).
+- Tests: embedded `nats-server` (JetStream, `t.TempDir()` store, random port); `go test -race ./internal/nats/...`.
+
 ### Repository Layer with go-pg
 - Repository module wraps `*pg.DB` connection and implements `IRepository` interface.
 - Located in `internal/repository/`; registered only when `database.enabled=true`.

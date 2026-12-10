@@ -90,4 +90,16 @@ func setDefaults() {
 	// WebSocket connection limits
 	viper.SetDefault("websocket.limits.max_connections", 0)          // 0 = unlimited
 	viper.SetDefault("websocket.limits.max_connections_per_room", 0) // 0 = unlimited
+
+	// NATS JetStream module defaults
+	viper.SetDefault("nats.enabled", false)
+	viper.SetDefault("nats.url", "nats://localhost:4222")
+	viper.SetDefault("nats.name", "microservice-template")
+	viper.SetDefault("nats.connect_timeout", "5s")
+	viper.SetDefault("nats.reconnect_wait", "2s")
+	viper.SetDefault("nats.max_reconnects", -1) // reconnect forever
+	viper.SetDefault("nats.publish_timeout", "5s")
+	viper.SetDefault("nats.publish_retries", 3)
+	viper.SetDefault("nats.publish_retry_wait", "200ms")
+	viper.SetDefault("nats.nak_delay", "5s")
 }

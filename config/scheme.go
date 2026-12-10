@@ -109,6 +109,9 @@ type Scheme struct {
 	// WebSocket configuration for WebSocket module (optional; nil if disabled).
 	WebSocket *WebSocketConfig `mapstructure:"websocket"`
 
+	// NATS configuration for the NATS JetStream module (optional; nil if disabled).
+	NATS *NATSConfig `mapstructure:"nats"`
+
 	// Env is the application environment (e.g. prod, dev, local).
 	Env string `mapstructure:"env"`
 }
@@ -126,4 +129,47 @@ type DatabaseConfig struct {
 	MaxIdleConns    int    `mapstructure:"max_idle_conns"`
 	ConnMaxLifetime int    `mapstructure:"conn_max_lifetime"` // seconds
 	Enabled         bool   `mapstructure:"enabled"`
+}
+
+// NATSConfig holds NATS connection and JetStream settings.
+type NATSConfig struct {
+	URL              string               `mapstructure:"url"`                // Server URL(s), comma-separated
+	Name             string               `mapstructure:"name"`               // Client connection name
+	User             string               `mapstructure:"user"`               // Username (with password)
+	Password         string               `mapstructure:"password"`           // Password (with user)
+	Token            string               `mapstructure:"token"`              // Auth token
+	CredsFile        string               `mapstructure:"creds_file"`         // Path to a .creds file (JWT + NKey)
+	ConnectTimeout   string               `mapstructure:"connect_timeout"`    // Dial timeout (e.g., "5s")
+	ReconnectWait    string               `mapstructure:"reconnect_wait"`     // Wait between reconnect attempts
+	PublishTimeout   string               `mapstructure:"publish_timeout"`    // Per-attempt publish ack timeout
+	PublishRetryWait string               `mapstructure:"publish_retry_wait"` // Initial publish retry backoff (doubles)
+	NakDelay         string               `mapstructure:"nak_delay"`          // Redelivery delay after handler error
+	Streams          []NATSStreamConfig   `mapstructure:"streams"`            // Streams created/updated on Init
+	Consumers        []NATSConsumerConfig `mapstructure:"consumers"`          // Durable pull consumers created/updated on Init
+	MaxReconnects    int                  `mapstructure:"max_reconnects"`     // -1 = reconnect forever
+	PublishRetries   int                  `mapstructure:"publish_retries"`    // Extra publish attempts after the first
+	Enabled          bool                 `mapstructure:"enabled"`            // Enable NATS module
+}
+
+// NATSStreamConfig describes a JetStream stream.
+type NATSStreamConfig struct {
+	Name       string   `mapstructure:"name"`       // Stream name (e.g., "JOBS")
+	Retention  string   `mapstructure:"retention"`  // limits, interest or workqueue
+	MaxAge     string   `mapstructure:"max_age"`    // Max message age (e.g., "24h"); empty = unlimited
+	Storage    string   `mapstructure:"storage"`    // file or memory
+	Duplicates string   `mapstructure:"duplicates"` // Msg-ID dedup window (e.g., "2m"); empty = server default
+	Subjects   []string `mapstructure:"subjects"`   // Subjects bound to the stream (e.g., ["jobs.>"])
+	Replicas   int      `mapstructure:"replicas"`   // Replica count (1 for a single server)
+}
+
+// NATSConsumerConfig describes a durable pull consumer.
+type NATSConsumerConfig struct {
+	Stream        string   `mapstructure:"stream"`          // Stream name
+	Durable       string   `mapstructure:"durable"`         // Durable consumer name
+	FilterSubject string   `mapstructure:"filter_subject"`  // Optional subject filter
+	AckWait       string   `mapstructure:"ack_wait"`        // Redelivery timeout for unacked messages (e.g., "30s")
+	Backoff       []string `mapstructure:"backoff"`         // Redelivery delays (e.g., ["1s", "5s", "30s"])
+	MaxDeliver    int      `mapstructure:"max_deliver"`     // Max delivery attempts (-1/0 = unlimited)
+	MaxAckPending int      `mapstructure:"max_ack_pending"` // Max unacked messages in flight (0 = server default)
+	Workers       int      `mapstructure:"workers"`         // Concurrent handler goroutines (default 1)
 }
