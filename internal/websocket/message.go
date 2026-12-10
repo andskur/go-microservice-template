@@ -13,6 +13,8 @@ const (
 	MsgTypeUnsubscribe = "unsubscribe" // Unsubscribe from a room
 	MsgTypePublish     = "publish"     // Publish message to a room
 	MsgTypeBroadcast   = "broadcast"   // Broadcast to all connected clients
+	MsgTypeRequest     = "request"     // Start a stream request (request_id, method, data)
+	MsgTypeCancel      = "cancel"      // Cancel a running stream request (request_id)
 
 	// Server to client message types.
 	MsgTypeMessage      = "message"      // Incoming message (from room or broadcast)
@@ -21,6 +23,8 @@ const (
 	MsgTypeUnsubscribed = "unsubscribed" // Unsubscription confirmation
 	MsgTypeConnected    = "connected"    // Connection established
 	MsgTypeRoomInfo     = "room_info"    // Room information response
+	MsgTypeChunk        = "chunk"        // One stream response item (request_id, data)
+	MsgTypeDone         = "done"         // Stream finished successfully (request_id)
 
 	// Bidirectional.
 	MsgTypePing = "ping" // Ping request
@@ -29,19 +33,22 @@ const (
 
 // IncomingMessage represents a message received from a client.
 type IncomingMessage struct {
-	Type string          `json:"type"`           // Message type (subscribe, publish, etc.)
-	Room string          `json:"room,omitempty"` // Target room (for subscribe/unsubscribe/publish)
-	Data json.RawMessage `json:"data,omitempty"` // Message payload
+	Type      string          `json:"type"`                 // Message type (subscribe, publish, etc.)
+	Room      string          `json:"room,omitempty"`       // Target room (for subscribe/unsubscribe/publish)
+	RequestID string          `json:"request_id,omitempty"` // Stream request id (request/cancel)
+	Method    string          `json:"method,omitempty"`     // Stream handler name (request)
+	Data      json.RawMessage `json:"data,omitempty"`       // Message payload
 }
 
 // OutgoingMessage represents a message sent to a client.
 type OutgoingMessage struct {
-	Data      interface{} `json:"data,omitempty"`      // Message payload
-	Type      string      `json:"type"`                // Message type
-	Room      string      `json:"room,omitempty"`      // Source room (if applicable)
-	Error     string      `json:"error,omitempty"`     // Error message (if type is "error")
-	ClientID  string      `json:"client_id,omitempty"` // Sender's client ID (for messages)
-	Timestamp int64       `json:"timestamp"`           // Unix timestamp in milliseconds
+	Data      interface{} `json:"data,omitempty"`       // Message payload
+	Type      string      `json:"type"`                 // Message type
+	Room      string      `json:"room,omitempty"`       // Source room (if applicable)
+	Error     string      `json:"error,omitempty"`      // Error message (if type is "error")
+	ClientID  string      `json:"client_id,omitempty"`  // Sender's client ID (for messages)
+	RequestID string      `json:"request_id,omitempty"` // Stream request id (chunk/done/error)
+	Timestamp int64       `json:"timestamp"`            // Unix timestamp in milliseconds
 }
 
 // RoomMessage represents a message to be sent to a specific room.

@@ -172,6 +172,7 @@ func (app *App) registerModules() error {
 		logger.Log().Info("websocket enabled, registering websocket module")
 
 		wsModule := wsmod.NewModule(app.config.WebSocket, app.svc)
+		wsModule.SetAuthValidator(app.wsAuthValidator())
 		app.modules.Register(wsModule)
 
 		// Initialize WebSocket module
@@ -218,6 +219,16 @@ func (app *App) registerAuthClient() error {
 
 	app.authValidator = mod
 	return nil
+}
+
+// wsAuthValidator returns the validator for WebSocket upgrades: the mock
+// validator with http.mock_auth, otherwise the auth service client (nil when
+// http.auth_service is disabled).
+func (app *App) wsAuthValidator() auth.Validator {
+	if app.config.HTTP != nil && app.config.HTTP.MockAuth {
+		return auth.MockValidator{}
+	}
+	return app.authValidator
 }
 
 // Serve starts all modules and blocks until a shutdown signal is received
