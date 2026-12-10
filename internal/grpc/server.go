@@ -59,6 +59,8 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 		Timeout:               1 * time.Second,
 	}
 
+	authPolicy := authMetadataPolicy{trust: cfg.TrustAuthMetadata, tlsEnabled: tlsconfig.Enabled(cfg.TLS)}
+
 	opts := []grpc.ServerOption{
 		grpc.KeepaliveEnforcementPolicy(kaep),
 		grpc.KeepaliveParams(kasp),
@@ -66,7 +68,9 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 		grpc.ChainUnaryInterceptor(
 			loggingInterceptor(),
 			recoveryInterceptor(),
+			authPolicy.unaryInterceptor(),
 		),
+		grpc.ChainStreamInterceptor(authPolicy.streamInterceptor()),
 		grpc.MaxSendMsgSize(cfg.MaxSendMsgSize),
 		grpc.MaxRecvMsgSize(cfg.MaxRecvMsgSize),
 	}

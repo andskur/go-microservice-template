@@ -596,8 +596,8 @@ The HTTP module provides a REST API using go-swagger for spec-first development 
 - API Specification: `api/swagger.yaml` (Swagger 2.0 format); server code generated to `internal/http/server/` (gitignored).
 - Handlers: implemented in `internal/http/handlers/` as structs with dependencies and `Handle()` method.
 - Formatters: `internal/http/formatter/` converts domain models ↔ API models (generated from swagger).
-- Middleware: Recovery → Logger → CORS → RateLimit chain using `justinas/alice`.
-- Authentication: JWT validation in `internal/http/auth/auth.go`; mock mode for development with `http.mock_auth=true`.
+- Middleware: StripAuthHeaders → Recovery → Logger → CORS → RateLimit chain using `justinas/alice`.
+- Authentication: tokens are validated by the auth service (`auth-client` module, `http.auth_service.enabled=true`) through `internal/http/auth` (go-swagger security handler); mock mode for development with `http.mock_auth=true`.
 - Health endpoint: `GET /health` checks all module health; returns 200 OK with status JSON.
 
 ### Swagger Workflow
@@ -909,14 +909,17 @@ if err != nil {
 
 ### HTTP Authentication Pattern
 
-**Production JWT validation:**
+**Token validation via the auth service** (`http.auth_service.enabled=true`):
 ```go
-// internal/http/auth/auth.go implements JWT validation
-// Protected routes get user context from auth middleware
-userID := auth.GetUserID(r)
-email := auth.GetEmail(r)
-isAdmin := auth.IsAdmin(r)
+// internal/http/auth sets api.APIKeyAuthenticator; protected handlers get the
+// principal as *models.User and in the request context:
+func (h *GetThing) Handle(params things.GetThingParams, user *models.User) middleware.Responder {
+    p := auth.FromContext(params.HTTPRequest.Context()) // *auth.Principal (user id, email, roles, claims)
+    // Outgoing gRPC calls with this ctx carry x-auth-user-id / x-auth-claims-bin metadata.
+    ...
+}
 ```
+401 = invalid/expired token, 503 = auth service unavailable, 500 = other errors. Admin check: `m.auth.IsAdmin(email)` (`http.admin_emails`).
 
 **Development mock mode:**
 ```bash
@@ -925,8 +928,10 @@ export HTTP_MOCK_AUTH=true
 curl -H "Authorization: Bearer any-token" http://localhost:8080/users
 ```
 
-**Auth service integration:**
-See detailed TODO in `internal/http/auth/auth.go` for external auth service integration steps.
+**Auth service module:** `internal/authclient` (`auth-client`) is registered at the infrastructure
+stage by `app.registerAuthClient()`, owns the gRPC connection (dialed with `grpcclient.Dial`, so TLS
+and timeouts are shared) and implements `auth.Validator` with a short TTL cache. It is a separate
+module rather than part of the HTTP module so other transports (WebSocket) can share it.
 
 ### HTTP Testing Patterns
 

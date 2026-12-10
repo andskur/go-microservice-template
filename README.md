@@ -228,6 +228,18 @@ make test-http           # Run HTTP module tests
 - `http.rate_limit.trusted_proxies` - Proxy IPs/CIDRs whose `X-Forwarded-For` is honored (default: none; the TCP peer IP is used). With trusted proxies, the client is the right-most `X-Forwarded-For` hop that is not a trusted proxy.
 - `http.rate_limit.idle_ttl` - Evict limiters of clients idle this long (default: 5m)
 - Health endpoints (`/health`, `/api/v1/health`) are never rate limited.
+- `http.auth_service.enabled` - Validate bearer tokens with the auth service over gRPC (default: false; then protected endpoints return 401 unless `mock_auth`)
+- `http.auth_service.address` / `.timeout` - Auth service address and per-call timeout (default: localhost:9091 / 5s)
+- `http.auth_service.cache_ttl` / `.cache_size` - Cache successful validations (default: 5s, "0s" disables / 10000 entries)
+- `http.auth_service.tls.*` - TLS/mTLS to the auth service (same keys as `grpc_client.tls`)
+
+**Authentication:** with `HTTP_AUTH_SERVICE_ENABLED=true` the `auth-client` module calls
+`AuthService.ValidateToken` (example contract in `api/proto/authservice/auth.proto`; real projects
+should keep it in the shared protocols repo). Invalid or expired tokens return 401, an unavailable
+auth service 503. The principal (user id + claims) is stored in the request context and forwarded to
+downstream gRPC calls as `x-auth-user-id` / `x-auth-claims-bin` metadata; inbound `X-Auth-*` HTTP
+headers are stripped, and the gRPC server ignores that metadata unless `grpc.trust_auth_metadata=true`
+(mTLS recommended). See [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md#auth-service).
 
 For detailed HTTP development guide including adding new endpoints, authentication, and middleware, see [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).
 
@@ -587,7 +599,7 @@ This is a basic, generic Go microservice template designed to provide a clear st
 - Generated code (protobuf `*.pb.go`, `internal/http/server`, `internal/http/models`) is **not committed**. `make generate` is the single entry point and is used locally, in CI, by `make rename` and inside the Dockerfile, so `git clone && docker build .` works without any local tooling.
 - All tools are pinned in the Makefile (`SWAGGER_VERSION`, `BUF_VERSION`, `PROTOC_GEN_GO_VERSION`, `PROTOC_GEN_GO_GRPC_VERSION`, `MIGRATE_VERSION`, `GOLANGCI_LINT_VERSION`, `GOVULNCHECK_VERSION`) and installed into `./bin` on first use (`make tools`). Changing a version reinstalls it.
 - Protobuf is generated with `buf` and the local `protoc-gen-go`/`protoc-gen-go-grpc` plugins: no `protoc` and no network access to the Buf registry are needed.
-- `api/proto/` holds the bundled example gRPC API (`userservice`). Shared protocols live in `protocols/` (see [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md)); `buf.gen.yaml` rewrites their `go_package` so they are imported as `<module>/protocols/<path>`.
+- `api/proto/` holds the bundled example gRPC APIs (`userservice`, and `authservice` for token validation). Shared protocols live in `protocols/` (see [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md)); `buf.gen.yaml` rewrites their `go_package` so they are imported as `<module>/protocols/<path>`.
 
 ## Docker
 - `docker build .` builds from a clean checkout: the builder stage (golang 1.26, pinned by digest) installs the pinned tools, runs `make generate` and `make build`; the runtime image is `scratch` running as an unprivileged user.

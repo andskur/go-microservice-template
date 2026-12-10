@@ -39,6 +39,7 @@ func setDefaults() {
 	viper.SetDefault("grpc.max_send_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.max_recv_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.num_stream_workers", 0)
+	viper.SetDefault("grpc.trust_auth_metadata", false) // x-auth-* metadata is stripped unless trusted
 	setTLSDefaults("grpc.tls", true)
 
 	// gRPC Client module defaults
@@ -71,9 +72,13 @@ func setDefaults() {
 	viper.SetDefault("http.rate_limit.idle_ttl", "5m")
 	viper.SetDefault("http.rate_limit.trusted_proxies", []string{})
 
-	// Auth service defaults (for future use)
+	// Auth service (token validation over gRPC); off by default
+	viper.SetDefault("http.auth_service.enabled", false)
 	viper.SetDefault("http.auth_service.address", "localhost:9091")
 	viper.SetDefault("http.auth_service.timeout", "5s")
+	viper.SetDefault("http.auth_service.cache_ttl", "5s") // "0s" disables the cache
+	viper.SetDefault("http.auth_service.cache_size", 10000)
+	setTLSDefaults("http.auth_service.tls", false)
 
 	// WebSocket module defaults
 	viper.SetDefault("websocket.enabled", false)

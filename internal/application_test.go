@@ -190,3 +190,43 @@ func TestApp_NamedGRPCClientInitError(t *testing.T) {
 		t.Fatal("expected Init to fail for a client without address")
 	}
 }
+
+func TestApp_RegistersAuthClient(t *testing.T) {
+	tests := []struct {
+		authService *config.AuthServiceConfig
+		name        string
+		wantModule  bool
+		wantErr     bool
+	}{
+		{name: "disabled", authService: &config.AuthServiceConfig{Address: "127.0.0.1:1", Timeout: "1s"}},
+		{name: "enabled", wantModule: true, authService: &config.AuthServiceConfig{
+			Enabled: true, Address: "127.0.0.1:1", Timeout: "1s", CacheTTL: "5s", CacheSize: 10,
+		}},
+		{name: "invalid", wantErr: true, authService: &config.AuthServiceConfig{Enabled: true, Timeout: "1s"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := NewApplication()
+			if err != nil {
+				t.Fatalf("NewApplication failed: %v", err)
+			}
+			app.config.HTTP = &config.HTTPConfig{AuthService: tc.authService} // http.enabled=false
+
+			err = app.Init()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Init error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if tc.wantErr {
+				return
+			}
+			t.Cleanup(func() { _ = app.Stop() })
+
+			_, registered := app.modules.HealthCheckAll(context.Background())["auth-client"]
+			if registered != tc.wantModule || (app.authValidator != nil) != tc.wantModule {
+				t.Fatalf("auth-client registered=%v validator=%v, want %v",
+					registered, app.authValidator != nil, tc.wantModule)
+			}
+		})
+	}
+}

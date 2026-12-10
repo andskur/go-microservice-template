@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"microservice-template/config"
+	"microservice-template/internal/auth"
+	"microservice-template/internal/authclient"
 	grpcmod "microservice-template/internal/grpc"
 	grpcclientmod "microservice-template/internal/grpcclient"
 	httpmod "microservice-template/internal/http"
@@ -32,6 +34,9 @@ type App struct {
 
 	// grpcClients holds the named gRPC client connections (grpc_clients.<name>).
 	grpcClients *grpcclientmod.Clients
+
+	// authValidator validates tokens via the auth service; nil when disabled.
+	authValidator auth.Validator
 }
 
 // NewApplication creates a new App instance.
@@ -91,6 +96,11 @@ func (app *App) registerModules() error {
 		return err
 	}
 
+	// 2c. Infrastructure: auth service client (http.auth_service, optional)
+	if err := app.registerAuthClient(); err != nil {
+		return err
+	}
+
 	// 3. Business logic: Service module is always registered; repository may be nil
 	logger.Log().Info("registering service module")
 
@@ -134,6 +144,7 @@ func (app *App) registerModules() error {
 		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, grpcClientModule)
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
 		httpModule.SetGRPCClients(app.grpcClients)
+		httpModule.SetAuthValidator(app.authValidator)
 		app.modules.Register(httpModule)
 
 		// Initialize HTTP module
@@ -187,6 +198,25 @@ func (app *App) registerGRPCClients() error {
 	}
 
 	app.grpcClients = grpcclientmod.NewClients(modules...)
+	return nil
+}
+
+// registerAuthClient registers and initializes the auth service client when
+// http.auth_service.enabled is set and exposes it as app.authValidator.
+func (app *App) registerAuthClient() error {
+	if app.config.HTTP == nil || app.config.HTTP.AuthService == nil || !app.config.HTTP.AuthService.Enabled {
+		return nil
+	}
+
+	logger.Log().Info("auth service enabled, registering auth client module")
+
+	mod := authclient.NewModule(app.config.HTTP.AuthService)
+	app.modules.Register(mod)
+	if err := mod.Init(context.Background()); err != nil {
+		return fmt.Errorf("init %s module: %w", mod.Name(), err)
+	}
+
+	app.authValidator = mod
 	return nil
 }
 

@@ -24,6 +24,10 @@ type GRPCConfig struct {
 	Port             int        `mapstructure:"port"`
 	NumStreamWorkers uint32     `mapstructure:"num_stream_workers"`
 	Enabled          bool       `mapstructure:"enabled"`
+	// TrustAuthMetadata accepts the caller principal from x-auth-* metadata (set by
+	// a gateway). Enable only when every caller is trusted; with TLS enabled the
+	// peer must also present a verified client certificate. Otherwise stripped.
+	TrustAuthMetadata bool `mapstructure:"trust_auth_metadata"`
 }
 
 // GRPCClientConfig holds gRPC client settings for connecting to external services.
@@ -80,10 +84,15 @@ type RateLimitConfig struct {
 	Enabled        bool    `mapstructure:"enabled"` // Enable rate limiting middleware
 }
 
-// AuthServiceConfig holds settings for the external auth (JWT validation) service.
+// AuthServiceConfig holds settings for the external auth (JWT validation) service,
+// called over gRPC (AuthService.ValidateToken, see api/proto/authservice).
 type AuthServiceConfig struct {
-	Address string `mapstructure:"address"` // gRPC address (e.g., "localhost:9091")
-	Timeout string `mapstructure:"timeout"` // Request timeout (e.g., "5s")
+	TLS       *TLSConfig `mapstructure:"tls"`        // TLS / mTLS settings for the connection
+	Address   string     `mapstructure:"address"`    // gRPC address (e.g., "localhost:9091")
+	Timeout   string     `mapstructure:"timeout"`    // Request timeout (e.g., "5s")
+	CacheTTL  string     `mapstructure:"cache_ttl"`  // Cache successful validations (e.g., "5s"; "0s" disables)
+	CacheSize int        `mapstructure:"cache_size"` // Max cached tokens (e.g., 10000)
+	Enabled   bool       `mapstructure:"enabled"`    // Validate tokens via the auth service
 }
 
 // WebSocketConfig holds WebSocket server settings.

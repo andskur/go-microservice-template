@@ -36,6 +36,7 @@ The HTTP module provides:
                    │
          ┌─────────▼─────────┐
          │  Middleware Chain │
+         │  - StripAuthHdrs  │
          │  - Recovery       │
          │  - Logger         │
          │  - CORS           │
@@ -44,7 +45,7 @@ The HTTP module provides:
                    │
          ┌─────────▼─────────┐
          │  Authentication   │
-         │  JWT / Mock       │
+         │  auth svc / Mock  │
          └─────────┬─────────┘
                    │
          ┌─────────▼─────────┐
@@ -131,8 +132,13 @@ http:
       - "10.0.0.0/8"
   
   auth_service:
+    enabled: false            # validate tokens via AuthService.ValidateToken (gRPC)
     address: "localhost:9091"
     timeout: "5s"
+    cache_ttl: "5s"           # cache successful validations; "0s" disables
+    cache_size: 10000
+    tls:
+      enabled: false          # same keys as grpc_client.tls (see GRPC_GUIDE.md)
 ```
 
 ### Environment Variables
@@ -159,8 +165,13 @@ HTTP_RATE_LIMIT_IDLE_TTL="5m"
 HTTP_RATE_LIMIT_TRUSTED_PROXIES="10.0.0.0/8,192.0.2.10"
 
 # Auth service
+HTTP_AUTH_SERVICE_ENABLED=true
 HTTP_AUTH_SERVICE_ADDRESS="localhost:9091"
 HTTP_AUTH_SERVICE_TIMEOUT="5s"
+HTTP_AUTH_SERVICE_CACHE_TTL="5s"
+HTTP_AUTH_SERVICE_CACHE_SIZE=10000
+HTTP_AUTH_SERVICE_TLS_ENABLED=true
+HTTP_AUTH_SERVICE_TLS_CA_FILE=/etc/tls/ca.crt
 ```
 
 ### Configuration Options
@@ -194,8 +205,12 @@ ignored). Health endpoints are exempt.
 
 `GET /api/v1/health` (from the spec) and the unversioned alias `GET /health` return 200 when every
 registered module's `HealthCheck` passes and 503 (listing the failing modules) otherwise.
+| `auth_service.enabled` | bool | false | Validate tokens via the auth service (`auth-client` module) |
 | `auth_service.address` | string | "localhost:9091" | Auth service gRPC address |
 | `auth_service.timeout` | string | "5s" | Auth service request timeout |
+| `auth_service.cache_ttl` | string | "5s" | Cache successful validations this long (`0s` disables) |
+| `auth_service.cache_size` | int | 10000 | Max cached tokens (LRU) |
+| `auth_service.tls.*` | | off | TLS / mTLS to the auth service (`config.TLSConfig`, as `grpc_client.tls`) |
 
 ## Swagger Specification
 
@@ -594,17 +609,50 @@ Mock mode returns a test user for any Bearer token:
 - Name: `Test User`
 - Status: `active`
 
-### Auth Service Integration
+### Auth Service
 
-See detailed TODO in `internal/http/auth/auth.go` for integration steps.
+With `http.auth_service.enabled=true` the `auth-client` module (`internal/authclient`) dials the
+auth service through `grpcclient.Dial` (so `http.auth_service.tls` gives TLS/mTLS with certificate
+reload) and protected endpoints validate the bearer token with `AuthService.ValidateToken`
+(contract: `api/proto/authservice/auth.proto`, a minimal example bundled with the template; real
+projects should put the auth contract in the shared protocols repo and point `internal/authclient`
+at the generated package).
 
-**Summary**:
-1. Add auth service gRPC client dependency
-2. Initialize client in `NewAuth()`
-3. Call `ValidateToken()` in `CheckAuth()`
-4. Handle errors (invalid, expired, network)
-5. Add connection pooling and retry logic
-6. Consider token caching for performance
+How a protected request is authenticated (`internal/http/auth`):
+
+1. `api.APIKeyAuthenticator` is set to `Auth.Authenticator`, which reads `Authorization`
+   (with or without `Bearer `) and calls the validator.
+2. Results map to HTTP status codes:
+
+   | Auth service result | HTTP |
+   |---------------------|------|
+   | `UNAUTHENTICATED`, `INVALID_ARGUMENT`, `PERMISSION_DENIED`, expired token, empty token | 401 |
+   | `UNAVAILABLE`, `DEADLINE_EXCEEDED`, connection failure | 503 |
+   | anything else (logged) | 500 |
+
+   The go-openapi error carries the code, so a 503 reaches the client as 503.
+3. On success the principal (`auth.Principal`: user id, email, roles, claims, expiry) is stored in
+   the request context (`auth.FromContext(params.HTTPRequest.Context())`) and the handler receives
+   it as `*models.User` (UUID = user id, name from the `name` claim).
+4. Successful validations are cached in memory for `cache_ttl` (default 5s) and never past the
+   token's `expires_at`; keys are SHA-256 hashes of the token, failures are not cached, and the cache
+   is bounded by `cache_size` (LRU). Revocation therefore takes effect within `cache_ttl`.
+
+When the auth service is disabled and `mock_auth` is false, protected endpoints answer 401.
+
+**Passing the principal inward.** Every connection built by `grpcclient.Dial` (the `grpc_client`,
+named `grpc_clients`) has unary and stream interceptors that copy the principal of the call context
+into outgoing metadata: `x-auth-user-id` and `x-auth-claims-bin` (JSON with email, roles, claims,
+expires_at). Handlers only have to pass the request context:
+
+```go
+user, err := h.grpcClient.GetUserByEmail(params.HTTPRequest.Context(), email)
+```
+
+**Spoofing protection.** The first middleware (`middlewares.StripAuthHeaders`) removes every inbound
+HTTP header starting with `X-Auth-`, so clients cannot inject principal headers. On the gRPC server
+side, `x-auth-*` metadata is stripped unless `grpc.trust_auth_metadata=true` (see
+[GRPC_GUIDE.md](./GRPC_GUIDE.md#auth-metadata-trust-model)).
 
 ### Admin Role Checking
 
@@ -856,8 +904,15 @@ http:
     burst: 50
   
   auth_service:
+    enabled: true
     address: "auth-service.internal:9091"
     timeout: "5s"
+    cache_ttl: "5s"
+    tls:
+      enabled: true
+      ca_file: "/etc/tls/ca.crt"
+      cert_file: "/etc/tls/tls.crt"   # client certificate for mTLS
+      key_file: "/etc/tls/tls.key"
 ```
 
 ## Troubleshooting

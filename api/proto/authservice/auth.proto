@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package authservice;
+
+option go_package = "microservice-template/api/proto/authservice";
+
+// AuthService validates bearer tokens (JWT) on behalf of edge services.
+//
+// This is a minimal example contract bundled with the template so the HTTP
+// and WebSocket auth paths work out of the box. Real projects should define
+// (or reuse) the auth contract in the shared protocols repository
+// (`make proto-setup`) and point internal/authclient at the generated code.
+service AuthService {
+  // ValidateToken checks a token and returns the principal it identifies.
+  //
+  // Errors (gRPC status codes):
+  //   UNAUTHENTICATED   - the token is invalid, expired or revoked
+  //   INVALID_ARGUMENT  - the token is empty or malformed
+  //   UNAVAILABLE       - the auth service cannot validate right now
+  rpc ValidateToken(ValidateTokenRequest) returns (ValidateTokenResponse);
+}
+
+// ValidateTokenRequest carries the raw token (without the "Bearer " prefix).
+message ValidateTokenRequest {
+  string token = 1;
+}
+
+// ValidateTokenResponse describes the authenticated principal.
+message ValidateTokenResponse {
+  string user_id = 1;              // Subject (e.g. user UUID); required
+  string email = 2;                // Email address, if known
+  repeated string roles = 3;       // Roles / scopes granted to the principal
+  map<string, string> claims = 4;  // Additional claims (e.g. "name", "tenant")
+  int64 expires_at = 5;            // Token expiry, Unix seconds (0 = unknown)
+}

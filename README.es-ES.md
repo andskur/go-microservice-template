@@ -223,6 +223,16 @@ make test-http           # Ejecutar pruebas del módulo HTTP
 - `http.cors.enabled` - Habilitar CORS (predeterminado: true)
 - `http.rate_limit.enabled` - Habilitar limitación de tasa (predeterminado: false)
 - `http.rate_limit.requests_per_sec` - Límite de tasa (predeterminado: 100.0)
+- `http.auth_service.enabled` - Validar tokens con el servicio de autenticación vía gRPC (predeterminado: false)
+- `http.auth_service.address` / `.timeout` / `.cache_ttl` / `.cache_size` / `.tls.*` - Dirección, timeout, caché de validaciones (5s, "0s" la desactiva; 10000 entradas) y TLS/mTLS
+
+**Autenticación:** con `HTTP_AUTH_SERVICE_ENABLED=true` el módulo `auth-client` llama a
+`AuthService.ValidateToken` (contrato de ejemplo en `api/proto/authservice/auth.proto`; en proyectos
+reales debe vivir en el repositorio compartido de protocolos). Un token inválido o expirado devuelve
+401 y un servicio de autenticación no disponible 503. El principal (id de usuario + claims) se guarda
+en el contexto de la petición y se reenvía a las llamadas gRPC salientes como metadata
+`x-auth-user-id` / `x-auth-claims-bin`; las cabeceras HTTP entrantes `X-Auth-*` se eliminan y el
+servidor gRPC ignora esa metadata salvo con `grpc.trust_auth_metadata=true` (se recomienda mTLS).
 
 Para una guía detallada de desarrollo HTTP que incluye agregar nuevos endpoints, autenticación y middleware, consulta [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).
 
