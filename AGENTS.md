@@ -425,7 +425,7 @@ websocket:
 ## CI/CD
 - Workflows: `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
 - CI: lint/test/build on PRs and `main` via `make lint`, `make test`, `make build`.
-- Release: reruns lint/test/build, auto-tags incrementally (`v1`, `v2`, …), creates GitHub release on `main`.
+- Release: reruns lint/test/build, computes the next semver tag `vX.Y.Z` from conventional commits, creates the GitHub release on `main`, then (optional) pushes the image to `vars.REGISTRY`/`vars.REGISTRY_NAMESPACE` with `secrets.REGISTRY_USERNAME`/`REGISTRY_PASSWORD` under the same tag, and (optional) commits `image.tag` to a GitOps repo (`vars.DEPLOY_REPO`, `secrets.DEPLOY_TOKEN`, default path `staging/<service>/values.yaml`). Unconfigured steps skip with a notice. See README "Releases and images".
 - Branch protection recommended: require CI checks (`lint`, `test`, `build`) to pass before merging to `main` and limit direct pushes.
 
 ## Versioning
