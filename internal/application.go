@@ -122,8 +122,8 @@ func (app *App) registerModules() error {
 	if app.config.HTTP != nil && app.config.HTTP.Enabled {
 		logger.Log().Info("http enabled, registering http module")
 
-		// Pass grpcClient to HTTP module (can be nil)
-		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, grpcClientModule)
+		// Pass grpcClient to HTTP module (nil interface when disabled)
+		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, grpcClientOrNil(grpcClientModule))
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
 		app.modules.Register(httpModule)
 
@@ -224,4 +224,14 @@ func (app *App) Service() service.IService {
 // CreateAddr creates an address string from host and port.
 func CreateAddr(host string, port int) string {
 	return fmt.Sprintf("%s:%v", host, port)
+}
+
+// grpcClientOrNil converts an optional gRPC client module into the IClient
+// interface. A nil *grpcclient.Module must become a nil interface: wrapped in a
+// non-nil interface, handlers' nil checks fail and they call into a nil module.
+func grpcClientOrNil(m *grpcclientmod.Module) grpcclientmod.IClient {
+	if m == nil {
+		return nil
+	}
+	return m
 }
