@@ -36,6 +36,7 @@ A minimal Go microservice template with Cobra/Viper CLI wiring, ldflags-driven v
 - **Module system** for optional components (repository, service, HTTP, gRPC, queue, etc.).
 - **HTTP REST API** with Swagger/OpenAPI spec-first approach using go-swagger.
 - **gRPC API** with protocol buffer code generation and health checks.
+- **Prometheus metrics** (optional, own port): Go runtime/process, HTTP per route, gRPC per method, DB pool stats.
 - Version metadata injected via ldflags (`pkg/version`).
 - Structured logging via `pkg/logger` singleton.
 - Makefile targets for build/run/lint/test/tidy/update/generate-api.
@@ -56,6 +57,7 @@ go-microservice-template/
 │   ├── grpc/                   # gRPC module (server, interceptors)
 │   ├── health/                 # Plaintext health port (Kubernetes probes)
 │   ├── http/                   # HTTP module (handlers, middleware, auth)
+│   ├── metrics/                # Prometheus metrics module (optional, own port)
 │   ├── module/                 # Module interface/manager
 │   ├── redis/                  # Redis client module (optional)
 │   ├── nats/                   # NATS JetStream module (optional)
@@ -94,6 +96,7 @@ The template includes configuration placeholders for common modules:
 | Redis | Redis client (go-redis v9) injected into service and HTTP | `redis` | ✅ Implemented (enabled when `redis.enabled` is true) |
 | NATS JetStream | Jobs and events: streams, retrying publisher, durable pull-consumer workers | `nats` | ✅ Implemented (enabled when `nats.enabled` is true) |
 | Health port | Plaintext liveness/readiness probes for Kubernetes | `health` | ✅ Implemented (enabled when `health.enabled` is true) |
+| Metrics | Prometheus `/metrics` endpoint on its own port | `metrics` | ✅ Implemented (enabled when `metrics.enabled` is true) |
 
 ### Enabling Modules
 
@@ -599,6 +602,33 @@ readinessProbe:
 ```
 
 See [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) for how module health checks feed the probes.
+
+### Prometheus Metrics
+
+Optional, off by default. When enabled, a separate server (not the public HTTP port) exposes a private Prometheus registry:
+
+```bash
+export METRICS_ENABLED=true   # metrics.enabled  (default false)
+export METRICS_HOST=0.0.0.0   # metrics.host     (default 0.0.0.0)
+export METRICS_PORT=9100      # metrics.port     (default 9100; 0 = random free port)
+export METRICS_PATH=/metrics  # metrics.path     (default /metrics)
+make run
+curl http://localhost:9100/metrics
+```
+
+Exposed metrics:
+- Go runtime (`go_*`) and process (`process_*`) collectors.
+- HTTP: `http_requests_total{method,route,code}`, `http_request_errors_total{method,route}` (5xx),
+  `http_request_duration_seconds{method,route}`, `http_requests_in_flight`. `route` is the swagger route template
+  (e.g. `/api/v1/users`), `/health` for the health alias and `unmatched` for unknown paths, so IDs never become labels.
+- gRPC server and client (per method; client series also labeled `grpc_client="<name>"`): `grpc_server_*` / `grpc_client_*` from
+  [go-grpc-middleware/providers/prometheus](https://github.com/grpc-ecosystem/go-grpc-middleware), incl. handling-time histograms.
+- DB pool (when `database.enabled`): `go_sql_*{db_name="postgres"}` from client_golang's standard `sql.DBStats` collector
+  (max/open/in-use/idle connections, wait count and duration, connections closed by idle/lifetime limits).
+
+When disabled, no server is started and all instrumentation is a no-op passthrough. Modules with their own metrics
+(e.g. a message consumer) register collectors on `metrics.Module.Registerer()` (nil when disabled); see
+[docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#metrics).
 
 ### Adding Custom Modules
 

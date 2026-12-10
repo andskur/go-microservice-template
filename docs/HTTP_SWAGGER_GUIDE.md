@@ -551,8 +551,14 @@ func UserFromAPI(apiUser *apimodels.User) *models.User {
 Middleware is applied in order (alice chain):
 
 ```go
-Recovery() → Logger() → Cors() → RateLimit() → Handler
+Metrics() → Recovery() → Logger() → Cors() → RateLimit() → Handler
 ```
+
+`Metrics()` is a passthrough unless `metrics.enabled` is true. It records `http_requests_total{method,route,code}`,
+`http_request_errors_total{method,route}` (5xx), `http_request_duration_seconds{method,route}` and
+`http_requests_in_flight`, served on the separate metrics port (see README "Prometheus Metrics"). The `route` label is
+the swagger route template resolved via `api.Context().LookupRoute` (e.g. `/api/v1/users`), `/health` for the health
+alias and `unmatched` otherwise, so path parameters and unknown paths never create new series.
 
 ### Recovery Middleware
 

@@ -170,3 +170,25 @@ func checkScalarDefaults(t *testing.T, prefix string, typ reflect.Type) {
 		}
 	}
 }
+
+func TestDefaultsMetrics(t *testing.T) {
+	t.Cleanup(func() { viper.Reset() })
+	viper.Reset()
+
+	setDefaults()
+
+	tests := []struct {
+		want any
+		key  string
+	}{
+		{key: "metrics.enabled", want: false},
+		{key: "metrics.host", want: "0.0.0.0"},
+		{key: "metrics.port", want: 9100},
+		{key: "metrics.path", want: "/metrics"},
+	}
+	for _, tt := range tests {
+		if got := viper.Get(tt.key); got != tt.want {
+			t.Errorf("%s: expected %v, got %v", tt.key, tt.want, got)
+		}
+	}
+}

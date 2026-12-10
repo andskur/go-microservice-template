@@ -171,6 +171,15 @@ type WSLimitsConfig struct {
 	MaxConnectionsPerRoom int `mapstructure:"max_connections_per_room"` // Per-room max connections (0 = unlimited)
 }
 
+// MetricsConfig holds Prometheus metrics endpoint settings.
+// The endpoint is served on its own port, separate from the public HTTP server.
+type MetricsConfig struct {
+	Host    string `mapstructure:"host"`    // Listen host (e.g., "0.0.0.0")
+	Path    string `mapstructure:"path"`    // Scrape path (e.g., "/metrics")
+	Port    int    `mapstructure:"port"`    // Listen port (e.g., 9100; 0 = random free port)
+	Enabled bool   `mapstructure:"enabled"` // Enable metrics module and instrumentation
+}
+
 // Scheme represents the application configuration scheme.
 type Scheme struct {
 	// Database configuration for repository module (optional; nil if disabled).
@@ -204,6 +213,9 @@ type Scheme struct {
 
 	// NATS configuration for the NATS JetStream module (optional; nil if disabled).
 	NATS *NATSConfig `mapstructure:"nats"`
+
+	// Metrics configuration for the Prometheus metrics module (optional; nil if disabled).
+	Metrics *MetricsConfig `mapstructure:"metrics"`
 
 	// Env is the application environment (e.g. prod, dev, local).
 	Env string `mapstructure:"env"`

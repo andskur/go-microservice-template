@@ -179,7 +179,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Module implementation: `internal/http/` (Init/Start/Stop/HealthCheck).
 - Uses go-swagger for spec-first API development (Swagger 2.0 format).
 - API spec: `api/swagger.yaml`; generated server code in `internal/http/server/` (gitignored).
-- Middleware chain (justinas/alice): Recovery → Logger → CORS → RateLimit → Handler.
+- Middleware chain (justinas/alice): Metrics → Recovery → Logger → CORS → RateLimit → Handler (Metrics is a passthrough when disabled).
 - Auth: JWT validation in `internal/http/auth/auth.go`; mock mode for local dev with `http.mock_auth=true`.
 - Handler pattern: struct with dependencies → `Handle(w http.ResponseWriter, r *http.Request)` method.
 - Error mapping: service errors map to HTTP status (ErrNotFound → 404, ErrInvalidInput → 400, ErrRepositoryUnavailable → 503).
@@ -260,7 +260,8 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - RateLimit backends: `http.rate_limit.backend` = `memory` (default, per replica) or `redis` (shared; GCRA Lua script via the Redis module client, keys prefixed `http.rate_limit.redis.key_prefix`, default `rl:`; `redis.enabled` required, validated in Init). `http.rate_limit.fail_open` (default true) allows on Redis errors, else 503. HTTP `HealthCheck` never checks Redis (readiness reflects the pod; the redis module reports Redis). Code: `middlewares.NewRateLimiter` (`rate_limit*.go`).
 - Rate limit keys: per client IP and optional session id (`http.rate_limit.session.header|cookie`, both must allow) in the middleware (before auth), plus per user ID after auth via an `APIAuthorizer` wrapper (`internal/http/ratelimit.go`, 429/503 as go-openapi errors). Keys include the route: `http.rate_limit.routes.<name>` matched by `match: "METHOD /swagger/path"` or operationId; unlisted routes share the default `requests_per_sec`/`burst`. Register operationIds in `config.RateLimitRoutes()` so env vars bind. 429 sets `Retry-After`; `X-RateLimit-Limit`/`-Remaining` on limited responses.
 - Client IP: `internal/http/clientip` (reusable `Resolver`): TCP peer by default; `http.rate_limit.client_ip_header` (default empty; e.g. `Ali-Cdn-Real-Ip`, set explicitly only when the proxy overwrites it) only when the peer is in `http.rate_limit.trusted_proxies`; `X-Forwarded-For` (right-most untrusted hop) only with `http.rate_limit.trust_forwarded_for=true`. `trusted_proxies` without a header or `trust_forwarded_for` fails Init. Idle memory limiters evicted after `http.rate_limit.idle_ttl` once their bucket has refilled; health endpoints exempt.
-- Chain with justinas/alice: `alice.New(Recovery(), Logger(), CORS(), RateLimit()).Then(handler)`.
+- Metrics (only when `metrics.enabled`): outermost, before Recovery, so recovered panics are counted as 500.
+- Chain with justinas/alice: `alice.New(Metrics(), Recovery(), Logger(), CORS(), RateLimit()).Then(handler)`.
 - Add new middleware in `internal/http/middlewares/`; register in module's `setupRoutes()`.
 
 ### HTTP Testing
@@ -369,6 +370,17 @@ websocket:
 - Readiness = the pod's own state. Never make a module's `HealthCheck` depend on a peer service (gRPC clients report healthy unless shut down). For a dependency whose outage the pod tolerates (fail-open cache), implement `ReadinessExempter` (`ReadinessExempt() bool`) or list the module in `health.readiness_exempt`.
 - JSON bodies hold per-module status only; never put error text or secrets in them.
 - Not part of the Kubernetes Service; only the kubelet talks to it. WebSocket defaults to 8082 so the two never clash.
+
+### Metrics Module
+- Optional; enabled via `metrics.enabled=true` (`METRICS_ENABLED`); keys `metrics.host` (0.0.0.0), `metrics.port` (9100), `metrics.path` (/metrics).
+- Config struct: `config.MetricsConfig`; implementation in `internal/metrics/` (Init/Start/Stop/HealthCheck/Failed).
+- Own `net/http` server on its own port (never the public HTTP port); private `prometheus.NewRegistry()` (no global registry) with Go runtime + process collectors.
+- Registered first in `internal/application.go` (`registerMetrics`), so it stops last. `app.metrics` is nil when disabled and all its accessors are nil-safe.
+- HTTP: `middlewares.Metrics(app.metrics.HTTP(), routeTemplate)` outermost in the chain; labels `method`, `route` (swagger template, `/health` alias, or `unmatched`), `code`. Never label with raw paths/IDs.
+- gRPC: `grpcprom` (go-grpc-middleware/providers/prometheus) interceptors; inject with `grpcModule.SetMetrics(...)` / `clientModule.SetMetrics(app.metrics.GRPCClient(name))` before Init (every named client, label `grpc_client=<name>`). Nil = no interceptors.
+- DB pool: `app.metrics.RegisterDBStats("postgres", repoModule.SQLDB())` after the repository Init registers client_golang's `collectors.NewDBStatsCollector` (`go_sql_*{db_name="postgres"}` from `sql.DBStats`). The label is a fixed name; never the DSN, host or credentials.
+- Own collectors (e.g. a NATS consumer): accept a `prometheus.Registerer` (from `app.metrics.Registerer()`, nil when disabled) and register collectors on it; skip when nil.
+- Tests: scrape `Module.Handler()` with httptest and assert names/labels; lifecycle on `127.0.0.1:0`.
 
 ### Repository Layer with Bun
 - Uses Bun (`github.com/uptrace/bun`) with the native `pgdriver` + `pgdialect`; go-pg is no longer used.

@@ -15,6 +15,7 @@ import (
 	grpcclientmod "microservice-template/internal/grpcclient"
 	healthmod "microservice-template/internal/health"
 	httpmod "microservice-template/internal/http"
+	"microservice-template/internal/metrics"
 	"microservice-template/internal/module"
 	natsmod "microservice-template/internal/nats"
 	redismod "microservice-template/internal/redis"
@@ -31,6 +32,9 @@ type App struct {
 	version *version.Version
 	modules *module.Manager
 	health  *healthmod.Module // nil unless the health port is enabled
+
+	// metrics is nil when metrics are disabled; its accessors are nil-safe.
+	metrics *metrics.Module
 
 	// Services (exposed to transports like HTTP/gRPC)
 	// Will be nil if dependent modules (e.g., repository) are not enabled.
@@ -83,6 +87,11 @@ func (app *App) registerModules() error {
 		return err
 	}
 
+	// 0b. Infrastructure: Metrics next, so collectors exist before others init
+	if err := app.registerMetrics(); err != nil {
+		return err
+	}
+
 	// 1. Infrastructure: Repository (database-backed) is optional
 	var repoModule *repository.Module
 	if app.config.Database != nil && app.config.Database.Enabled {
@@ -125,10 +134,8 @@ func (app *App) registerModules() error {
 	// Initialize infrastructure and business logic modules first
 	// so we can retrieve the service instance for transport modules
 	ctx := context.Background()
-	if repoModule != nil {
-		if err := repoModule.Init(ctx); err != nil {
-			return fmt.Errorf("init repository module: %w", err)
-		}
+	if err := app.initRepository(ctx, repoModule); err != nil {
+		return err
 	}
 	for _, clientModule := range app.grpcClients.Modules() {
 		if err := clientModule.Init(ctx); err != nil {
@@ -158,6 +165,7 @@ func (app *App) registerModules() error {
 
 		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient, httpmod.WithRedis(redisClient))
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
+		httpModule.SetMetrics(app.metrics.HTTP())
 		app.modules.Register(httpModule)
 
 		// Initialize HTTP module
@@ -171,6 +179,7 @@ func (app *App) registerModules() error {
 		logger.Log().Info("grpc enabled, registering grpc module")
 
 		grpcModule := grpcmod.NewModule(app.config.GRPC, app.svc)
+		grpcModule.SetMetrics(app.metrics.GRPCServer())
 		app.modules.Register(grpcModule)
 
 		// Initialize gRPC module
@@ -249,6 +258,11 @@ func (app *App) registerGRPCClients() error {
 	for _, clientModule := range app.grpcClients.Modules() {
 		logger.Log().Infof("grpc client %q enabled, registering %s module",
 			clientModule.ClientName(), clientModule.Name())
+		clientMetrics, err := app.metrics.GRPCClient(clientModule.ClientName())
+		if err != nil {
+			return err
+		}
+		clientModule.SetMetrics(clientMetrics)
 		app.modules.Register(clientModule)
 	}
 	return nil
@@ -266,6 +280,43 @@ func (app *App) registerHealth() error {
 	if err := app.health.Init(context.Background()); err != nil {
 		return fmt.Errorf("init health module: %w", err)
 	}
+	return nil
+}
+
+// initRepository initializes the repository module (nil when the database is
+// disabled) and registers its connection pool stats. The stats need the
+// *sql.DB, which exists only after Init; the label is a fixed name, never the DSN.
+func (app *App) initRepository(ctx context.Context, repoModule *repository.Module) error {
+	if repoModule == nil {
+		return nil
+	}
+	if err := repoModule.Init(ctx); err != nil {
+		return fmt.Errorf("init repository module: %w", err)
+	}
+	return app.metrics.RegisterDBStats("postgres", repoModule.SQLDB())
+}
+
+// registerMetrics registers and initializes the metrics module when enabled.
+// Other modules receive their instrumentation from app.metrics (nil-safe), and
+// modules with their own collectors register them on app.metrics.Registerer().
+func (app *App) registerMetrics() error {
+	if app.config.Metrics == nil || !app.config.Metrics.Enabled {
+		return nil
+	}
+
+	logger.Log().Info("metrics enabled, registering metrics module")
+
+	metricsModule, err := metrics.NewModule(app.config.Metrics)
+	if err != nil {
+		return fmt.Errorf("create metrics module: %w", err)
+	}
+	app.modules.Register(metricsModule)
+
+	if err := metricsModule.Init(context.Background()); err != nil {
+		return fmt.Errorf("init metrics module: %w", err)
+	}
+
+	app.metrics = metricsModule
 	return nil
 }
 
