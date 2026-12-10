@@ -69,11 +69,11 @@ type HTTPConfig struct {
 	// Pointers first to reduce padding.
 	CORS        *CORSConfig        `mapstructure:"cors"`         // CORS settings
 	RateLimit   *RateLimitConfig   `mapstructure:"rate_limit"`   // Rate limiting
-	AuthService *AuthServiceConfig `mapstructure:"auth_service"` // External auth service (JWT validation)
+	AuthService *AuthServiceConfig `mapstructure:"auth_service"` // External auth service (reserved; not read yet)
 
 	Host        string   `mapstructure:"host"`         // Server host (e.g., "0.0.0.0" or "localhost")
-	Timeout     string   `mapstructure:"timeout"`      // Request timeout (e.g., "30s")
-	SwaggerSpec string   `mapstructure:"swagger_spec"` // Path to swagger.yaml
+	Timeout     string   `mapstructure:"timeout"`      // Server read/write timeout (e.g., "30s")
+	SwaggerSpec string   `mapstructure:"swagger_spec"` // Unused: the spec is embedded at generate time
 	AdminEmails []string `mapstructure:"admin_emails"` // Admin user emails for role checking
 	Port        int      `mapstructure:"port"`         // Server port (e.g., 8080)
 
@@ -145,6 +145,7 @@ type RateLimitSessionConfig struct {
 }
 
 // AuthServiceConfig holds settings for the external auth (JWT validation) service.
+// Reserved for future use: no code reads it yet.
 type AuthServiceConfig struct {
 	Address string `mapstructure:"address"` // gRPC address (e.g., "localhost:9091")
 	Timeout string `mapstructure:"timeout"` // Request timeout (e.g., "5s")
@@ -154,7 +155,7 @@ type AuthServiceConfig struct {
 type WebSocketConfig struct {
 	Limits          *WSLimitsConfig `mapstructure:"limits"`            // Connection limits
 	Host            string          `mapstructure:"host"`              // Server host (e.g., "0.0.0.0")
-	Timeout         string          `mapstructure:"timeout"`           // Connection timeout (e.g., "30s")
+	Timeout         string          `mapstructure:"timeout"`           // Reserved; not read yet (e.g., "30s")
 	PingInterval    string          `mapstructure:"ping_interval"`     // Ping keepalive interval (e.g., "54s")
 	PongWait        string          `mapstructure:"pong_wait"`         // Pong response timeout (e.g., "60s")
 	WriteWait       string          `mapstructure:"write_wait"`        // Write deadline (e.g., "10s")
@@ -211,7 +212,7 @@ type Scheme struct {
 
 // DatabaseConfig holds database connection settings.
 type DatabaseConfig struct {
-	Driver          string `mapstructure:"driver"` // postgres, mysql, sqlite
+	Driver          string `mapstructure:"driver"` // only postgres is supported (go-pg)
 	Host            string `mapstructure:"host"`
 	Name            string `mapstructure:"name"` // database name
 	User            string `mapstructure:"user"`

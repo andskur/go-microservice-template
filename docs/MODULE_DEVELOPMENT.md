@@ -26,6 +26,10 @@ type Module interface {
 - **`Stop(ctx)`**: Gracefully shuts down the module. Called during `App.Stop()` in reverse registration order. Must handle being called even if Start was never called or failed. Should respect context timeout.
 - **`HealthCheck(ctx)`**: Returns current health status. Should be quick (< 2 seconds) and return error if module is unhealthy.
 
+Modules that run background work which can fail after `Start` returned (e.g. a network server) may also implement
+`module.Failer` (`Failed() <-chan error`); the manager watches that channel and any error stops the application with a
+non-zero exit. The HTTP, gRPC and WebSocket modules implement it.
+
 ## Creating a Module
 
 ### Step 1: Define Module Configuration (when needed)
@@ -176,9 +180,11 @@ func (app *App) registerModules() error {
     // Capture service instance for transport modules
     app.svc = svcModule.Service()
 
-    // Add transport modules (HTTP, gRPC) after business logic is initialized
+    // Add transport modules (HTTP, gRPC) after business logic is initialized.
+    // App.Init does not call Manager.InitAll: every module registered here must
+    // also be initialized here (Register + Init), as application.go does.
 
-    logger.Log().Infof("registered %d modules", app.modules.Count())
+    logger.Log().Infof("registered and initialized %d modules", app.modules.Count())
     return nil
 }
 ```
@@ -292,6 +298,12 @@ func (m *Module) Init(ctx context.Context) error {
     if m.initialized {
         return nil // Already initialized
     }
+
+    // Do initialization work
+
+    m.initialized = true
+    return nil
+}
 ```
 
 ### 2. Optional Dependencies
@@ -409,13 +421,6 @@ func (r *PostgresRepository) UserBy(user *models.User, getter UserGetter) error 
 
 ### 7. Graceful Shutdown
 - `Stop` should be idempotent, respect context deadlines, and clean up all resources.
-    
-    // Do initialization work
-    
-    m.initialized = true
-    return nil
-}
-```
 
 ### 8. Non-blocking Start
 Use goroutines for long-running operations:
@@ -430,7 +435,7 @@ func (m *Module) Start(ctx context.Context) error {
 }
 ```
 
-### 3. Graceful Stop
+### 9. Graceful Stop
 Respect context timeout for graceful shutdown:
 
 ```go
@@ -451,7 +456,7 @@ func (m *Module) Stop(ctx context.Context) error {
 }
 ```
 
-### 4. Fast HealthCheck
+### 10. Fast HealthCheck
 Keep health checks under 2 seconds:
 
 ```go
@@ -468,7 +473,7 @@ func (m *Module) HealthCheck(ctx context.Context) error {
 }
 ```
 
-### 5. Error Wrapping
+### 11. Error Wrapping
 Use `fmt.Errorf` with `%w` for error context:
 
 ```go
@@ -480,7 +485,7 @@ func (m *Module) Init(ctx context.Context) error {
 }
 ```
 
-### 6. Structured Logging
+### 12. Structured Logging
 Log all lifecycle events:
 
 ```go
@@ -543,7 +548,7 @@ func TestModule_Name(t *testing.T) {
 
 ## Module Registration Order
 
-Modules are initialized, started, and stopped in the order they are registered. Plan your registration order based on dependencies:
+Modules are initialized (explicitly in `registerModules()`) and started (`Manager.StartAll`) in the order they are registered. Plan your registration order based on dependencies:
 
 0. **Health port** (`internal/health`, when enabled) - registered first so it starts first and stops last
 1. **Infrastructure** (database, cache, queue) - no dependencies
@@ -627,16 +632,13 @@ See the following structure for a complete database module example:
 
 ```
 internal/
-├── database/
-│   ├── module.go          # Implements module.Module
-│   ├── postgres.go        # PostgreSQL-specific code
-│   └── repository/        # Repository interfaces
-│       └── user.go
-├── models/                # Domain models
+├── models/                # Domain models (go-pg tags + hooks)
 │   └── user.go
-└── repository/            # Repository implementations
-    └── postgres/
-        └── user.go
+└── repository/            # Database module (registered when database.enabled=true)
+    ├── module.go          # Implements module.Module; owns *pg.DB; SELECT 1 health check
+    ├── interface.go       # IRepository
+    ├── postgres.go        # go-pg implementation
+    └── user_getter.go     # UserGetter enum (lookup by UUID/email)
 ```
 
 ## Redis Module Pattern
@@ -668,15 +670,15 @@ internal/
 - Registration: optional, enabled when `grpc.enabled=true` in config; wired in `internal/application.go` after service module.
 - Health: standard `grpc.health.v1` service registered in `Server.RegisterHealthService()`.
 - Middleware: logging and recovery interceptors (no Sentry).
-- Handler registration: add your handlers in `module.go -> registerHandlers()` (currently empty; populate after generating protos).
-- Conversions: add proto helpers under `internal/grpc/` (keeps models package free of proto deps).
+- Handler registration: `module.go -> registerHandlers()` registers the example `UserService` handler (`internal/grpc/handlers/user_service.go`); add yours there.
+- Conversions: proto helpers live in `internal/grpc/handlers/conversions.go` (keeps models package free of proto deps).
 - Protocols: the bundled example API lives in `api/proto/`; shared protocols are pulled into `protocols/` via subtree (`make proto-setup PROTO_REPO=...`) and imported as `<module>/protocols/...`.
 
 ### Adding a New gRPC Service
 1. Pull/update protocols: `make proto-setup` / `make proto-update` (subtree from protocols-template).
 2. Generate code: `make generate-proto` (or `make proto-generate PROTO_PACKAGE=<service>` for one package).
-3. Add conversion helpers in `internal/grpc/` for your types and enums.
-4. Implement handlers in `internal/grpc/` using `service.IService` (or other deps); return gRPC status errors.
+3. Add conversion helpers in `internal/grpc/handlers/` for your types and enums.
+4. Implement handlers in `internal/grpc/handlers/` using `service.IService` (or other deps); return gRPC status errors.
 5. Register handlers in `module.go -> registerHandlers()`.
 6. Keep HealthCheck fast (<2s); server already registers standard health service.
 
@@ -688,11 +690,11 @@ The HTTP module provides a REST API using go-swagger for spec-first development 
 - Configuration: `config.HTTPConfig` (`http.*` keys) with defaults in `config/init.go`.
 - Registration: optional, enabled when `http.enabled=true` in config; wired in `internal/application.go` after service module.
 - API Specification: `api/swagger.yaml` (Swagger 2.0 format); server code generated to `internal/http/server/` (gitignored).
-- Handlers: implemented in `internal/http/handlers/` as structs with dependencies and `Handle()` method.
+- Handlers: implemented in `internal/http/handlers/` as structs with dependencies and a go-swagger `Handle(params[, principal]) middleware.Responder` method.
 - Formatters: `internal/http/formatter/` converts domain models ↔ API models (generated from swagger).
-- Middleware: Recovery → Logger → CORS → RateLimit chain using `justinas/alice`.
-- Authentication: JWT validation in `internal/http/auth/auth.go`; mock mode for development with `http.mock_auth=true`.
-- Health endpoint: `GET /health` checks all module health; returns 200 OK with status JSON.
+- Middleware: Recovery → Logger → CORS → RateLimit → PathAlias chain using `justinas/alice`, wrapping the go-swagger API handler.
+- Authentication: `Auth.CheckAuth` in `internal/http/auth/auth.go` is the go-swagger `jwt` security handler; real JWT validation is a TODO (non-mock mode rejects all tokens); mock mode for development with `http.mock_auth=true`.
+- Health endpoint: `GET /api/v1/health` (alias `GET /health`) checks all module health; returns 200 with status JSON, or 503 when any module is unhealthy.
 
 ### Swagger Workflow
 
@@ -767,77 +769,62 @@ make generate-api
 
 **Step 3: Create handler in `internal/http/handlers/widgets.go`**
 
+go-swagger generates a typed params struct, responders and a handler interface per operation (an untagged
+operation lands in package `operations`; with `tags: [widgets]` it goes to `operations/widgets`). Handlers
+implement that interface; secured operations also receive the principal (`*models.User`) returned by `CheckAuth`.
+
 ```go
 package handlers
 
 import (
+    "context"
     "errors"
     "net/http"
 
-    "github.com/go-openapi/runtime"
+    "github.com/go-openapi/runtime/middleware"
     "github.com/gofrs/uuid"
-    "github.com/sirupsen/logrus"
 
     "microservice-template/internal/http/formatter"
     "microservice-template/internal/http/models"
+    "microservice-template/internal/http/server/operations/widgets"
     "microservice-template/internal/service"
+    "microservice-template/pkg/logger"
 )
 
-// GetWidgetHandler handles GET /widgets/{id} requests.
-type GetWidgetHandler struct {
+// GetWidget handles GET /widgets/{id}.
+type GetWidget struct {
     service service.IService
-    log     *logrus.Logger
 }
 
-// NewGetWidgetHandler creates a new GetWidgetHandler.
-func NewGetWidgetHandler(svc service.IService, log *logrus.Logger) *GetWidgetHandler {
-    return &GetWidgetHandler{
-        service: svc,
-        log:     log,
-    }
+// NewGetWidget creates a new GetWidget handler.
+func NewGetWidget(svc service.IService) *GetWidget {
+    return &GetWidget{service: svc}
 }
 
-// Handle processes the request.
-func (h *GetWidgetHandler) Handle(w http.ResponseWriter, r *http.Request) {
-    // Extract path parameter
-    vars := mux.Vars(r)
-    idStr := vars["id"]
-    
-    // Parse UUID
-    id, err := uuid.FromString(idStr)
+// Handle processes the request (params are already validated against the spec).
+func (h *GetWidget) Handle(params widgets.GetWidgetParams, _ *models.User) middleware.Responder {
+    id, err := uuid.FromString(params.ID.String())
     if err != nil {
-        DefaultError(w, http.StatusBadRequest, "Invalid ID format")
-        return
+        return widgets.NewGetWidgetBadRequest().
+            WithPayload(DefaultError(http.StatusBadRequest, service.ErrInvalidInput, nil))
     }
-    
-    // Call service
-    widget, err := h.service.GetWidgetByID(r.Context(), id)
+
+    widget, err := h.service.GetWidgetByID(context.Background(), id)
     if err != nil {
-        // Map service errors to HTTP status codes
         if errors.Is(err, service.ErrNotFound) {
-            DefaultError(w, http.StatusNotFound, "Widget not found")
-            return
+            return widgets.NewGetWidgetNotFound().
+                WithPayload(DefaultError(http.StatusNotFound, err, nil))
         }
-        if errors.Is(err, service.ErrRepositoryUnavailable) {
-            DefaultError(w, http.StatusServiceUnavailable, "Service temporarily unavailable")
-            return
-        }
-        h.log.Errorf("get widget by id: %v", err)
-        DefaultError(w, http.StatusInternalServerError, "Internal server error")
-        return
+        logger.Log().Errorf("get widget by id: %v", err)
+        return widgets.NewGetWidgetInternalServerError().
+            WithPayload(DefaultError(http.StatusInternalServerError, errors.New("internal server error"), nil))
     }
-    
-    // Convert domain model to API model
-    apiWidget := formatter.WidgetToAPI(widget)
-    
-    // Return success response
-    w.Header().Set("Content-Type", "application/json")
-    w.WriteHeader(http.StatusOK)
-    if err := json.NewEncoder(w).Encode(apiWidget); err != nil {
-        h.log.Errorf("encode response: %v", err)
-    }
+
+    return widgets.NewGetWidgetOK().WithPayload(formatter.WidgetToAPI(widget))
 }
 ```
+
+(Each responder used here must be declared as a response of the operation in `api/swagger.yaml`.)
 
 **Step 4: Create formatter in `internal/http/formatter/widget.go`**
 
@@ -889,150 +876,90 @@ func WidgetFromAPI(apiWidget *apiModels.Widget) (*domainModels.Widget, error) {
 **Step 5: Register handler in `internal/http/module.go`**
 
 ```go
-func (m *Module) setupRoutes() http.Handler {
-    // ... existing middleware setup ...
-    
-    // Create handlers
-    getUserHandler := handlers.NewGetUserHandler(m.service, m.log)
-    getWidgetHandler := handlers.NewGetWidgetHandler(m.service, m.log)
-    healthHandler := handlers.NewHealthHandler(m.manager, m.log)
-    
-    // Setup router
-    router := mux.NewRouter()
-    
-    // Public routes
-    router.HandleFunc("/health", healthHandler.Handle).Methods(http.MethodGet)
-    
-    // Protected routes (require JWT)
-    protected := router.PathPrefix("").Subrouter()
-    protected.Use(m.auth.Authenticate)
-    protected.HandleFunc("/users", getUserHandler.Handle).Methods(http.MethodGet)
-    protected.HandleFunc("/widgets/{id}", getWidgetHandler.Handle).Methods(http.MethodGet)
-    
-    // Apply middleware chain
-    return m.middleware.Then(router)
+func (m *Module) initAPI() error {
+    // ... existing setup ...
+    api.UsersGetUserByEmailHandler = handlers.NewGetUserByEmail(m.service, m.grpcClient)
+    api.HealthGetHealthHandler = handlers.NewHealth(m.healthCheck)
+    api.WidgetsGetWidgetHandler = handlers.NewGetWidget(m.service)
+    // ... middleware chain (Recovery → Logger → CORS → RateLimit → PathAlias) ...
 }
 ```
+
+Routing, parameter validation and the `jwt` security requirement are handled by the generated API; there
+is no separate router or auth middleware to wire.
 
 **Step 6: Test the handler in `internal/http/handlers/widgets_test.go`**
 
 ```go
-package handlers
-
-import (
-    "context"
-    "net/http"
-    "net/http/httptest"
-    "testing"
-
-    "github.com/gofrs/uuid"
-    "github.com/gorilla/mux"
-
-    "microservice-template/internal/models"
-    "microservice-template/internal/service"
-    "microservice-template/pkg/logger"
-)
-
-func TestGetWidgetHandler_Success(t *testing.T) {
-    widgetID := uuid.Must(uuid.NewV4())
-    
-    mockSvc := &MockService{
-        GetWidgetByIDFunc: func(ctx context.Context, id uuid.UUID) (*models.Widget, error) {
-            return &models.Widget{
-                ID:     widgetID,
-                Name:   "Test Widget",
-                Status: models.WidgetActive,
-            }, nil
-        },
-    }
-    
-    handler := NewGetWidgetHandler(mockSvc, logger.Log())
-    
-    req := httptest.NewRequest(http.MethodGet, "/widgets/"+widgetID.String(), nil)
-    req = mux.SetURLVars(req, map[string]string{"id": widgetID.String()})
-    w := httptest.NewRecorder()
-    
-    handler.Handle(w, req)
-    
-    if w.Code != http.StatusOK {
-        t.Errorf("expected status 200, got %d", w.Code)
-    }
-}
-
-func TestGetWidgetHandler_NotFound(t *testing.T) {
-    mockSvc := &MockService{
-        GetWidgetByIDFunc: func(ctx context.Context, id uuid.UUID) (*models.Widget, error) {
+func TestGetWidget_NotFound(t *testing.T) {
+    svc := &mockService{
+        getWidgetByIDFunc: func(_ context.Context, _ uuid.UUID) (*domainmodels.Widget, error) {
             return nil, service.ErrNotFound
         },
     }
-    
-    handler := NewGetWidgetHandler(mockSvc, logger.Log())
-    
-    req := httptest.NewRequest(http.MethodGet, "/widgets/"+uuid.Must(uuid.NewV4()).String(), nil)
-    w := httptest.NewRecorder()
-    
-    handler.Handle(w, req)
-    
-    if w.Code != http.StatusNotFound {
-        t.Errorf("expected status 404, got %d", w.Code)
+
+    handler := NewGetWidget(svc)
+    params := widgets.GetWidgetParams{ID: strfmt.UUID(uuid.Must(uuid.NewV4()).String())}
+
+    responder := handler.Handle(params, &models.User{})
+    if _, ok := responder.(*widgets.GetWidgetNotFound); !ok {
+        t.Fatalf("expected *widgets.GetWidgetNotFound, got %T", responder)
     }
 }
 ```
 
+See `internal/http/handlers/users_test.go` for complete examples.
+
 ### HTTP Error Mapping Pattern
 
-Map service errors to HTTP status codes consistently:
+Map service errors to HTTP status codes consistently (`DefaultError(code, err, details)` builds the
+`models.Error` payload):
 
 ```go
-// Service error → HTTP status mapping
 if err != nil {
     switch {
     case errors.Is(err, service.ErrNotFound):
-        DefaultError(w, http.StatusNotFound, "Resource not found")
+        return widgets.NewGetWidgetNotFound().WithPayload(DefaultError(http.StatusNotFound, err, nil))
     case errors.Is(err, service.ErrInvalidInput):
-        DefaultError(w, http.StatusBadRequest, "Invalid input")
+        return widgets.NewGetWidgetBadRequest().WithPayload(DefaultError(http.StatusBadRequest, err, nil))
     case errors.Is(err, service.ErrRepositoryUnavailable):
-        DefaultError(w, http.StatusServiceUnavailable, "Service temporarily unavailable")
+        return widgets.NewGetWidgetServiceUnavailable().
+            WithPayload(DefaultError(http.StatusServiceUnavailable, err, nil))
     default:
-        h.log.Errorf("unexpected error: %v", err)
-        DefaultError(w, http.StatusInternalServerError, "Internal server error")
+        logger.Log().Errorf("unexpected error: %v", err)
+        return widgets.NewGetWidgetInternalServerError().
+            WithPayload(DefaultError(http.StatusInternalServerError, errors.New("internal server error"), nil))
     }
-    return
 }
 ```
 
 ### HTTP Authentication Pattern
 
-**Production JWT validation:**
-```go
-// internal/http/auth/auth.go implements JWT validation
-// Protected routes get user context from auth middleware
-userID := auth.GetUserID(r)
-email := auth.GetEmail(r)
-isAdmin := auth.IsAdmin(r)
-```
+`Auth.CheckAuth(token)` (`internal/http/auth/auth.go`) is set as `api.JwtAuth`; it returns the principal
+(`*models.User`) passed to secured handlers. Admin checks use `Auth.IsAdmin(email)` against `http.admin_emails`.
+Real JWT validation is not implemented yet: without mock mode every token is rejected with 401.
 
 **Development mock mode:**
 ```bash
 # Bypass JWT validation for local testing
 export HTTP_MOCK_AUTH=true
-curl -H "Authorization: Bearer any-token" http://localhost:8080/users
+curl -H "Authorization: Bearer any-token" "http://localhost:8080/api/v1/users?email=test@example.com"
 ```
 
 **Auth service integration:**
-See detailed TODO in `internal/http/auth/auth.go` for external auth service integration steps.
+See the TODO in `internal/http/auth/auth.go` (`CheckAuth`); `http.auth_service.*` config is reserved for it.
 
 ### HTTP Testing Patterns
 
 **Mock service for handler tests:**
 ```go
-type MockService struct {
-    GetWidgetByIDFunc func(ctx context.Context, id uuid.UUID) (*models.Widget, error)
+type mockService struct {
+    getWidgetByIDFunc func(ctx context.Context, id uuid.UUID) (*domainmodels.Widget, error)
 }
 
-func (m *MockService) GetWidgetByID(ctx context.Context, id uuid.UUID) (*models.Widget, error) {
-    if m.GetWidgetByIDFunc != nil {
-        return m.GetWidgetByIDFunc(ctx, id)
+func (m *mockService) GetWidgetByID(ctx context.Context, id uuid.UUID) (*domainmodels.Widget, error) {
+    if m.getWidgetByIDFunc != nil {
+        return m.getWidgetByIDFunc(ctx, id)
     }
     return nil, errors.New("not implemented")
 }
@@ -1359,6 +1286,7 @@ func (app *App) registerModules() error {
             usersClient = users
         }
         httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient)
+        httpModule.SetHealthChecker(app.modules.HealthCheckAll)
         // register + init ...
     }
     return nil

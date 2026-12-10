@@ -266,13 +266,18 @@ generate: generate-proto generate-api
 .PHONY: generate-all
 generate-all: generate
 
-# Generates the bundled example API (api/proto) and, when present, the shared
-# protocols subtree (protocols/, see buf.gen.yaml for the go_package override).
+# Shell test: true when the protocols subtree exists and contains .proto files
+# (an empty or leftover protocols/ directory is skipped instead of failing buf).
+HAS_PROTOCOLS = [ -d $(PROTO_DIR) ] && [ -n "$$(find $(PROTO_DIR) -name '*.proto' -print -quit)" ]
+
+# Generates the bundled example API (api/proto) and, when it contains .proto
+# files, the shared protocols subtree (protocols/, see buf.gen.yaml for the
+# go_package override).
 .PHONY: generate-proto
 generate-proto: tools proto-clean
 	@echo "Generating Go code from $(EXAMPLE_PROTO_DIR)..."
 	@cd $(EXAMPLE_PROTO_DIR) && $(BUF) generate
-	@if [ -d $(PROTO_DIR) ]; then \
+	@if $(HAS_PROTOCOLS); then \
 		echo "Generating Go code from $(PROTO_DIR) (go_package prefix $(GO_MODULE)/protocols)..."; \
 		$(BUF) generate $(PROTO_DIR) --template buf.gen.yaml; \
 	fi
@@ -314,11 +319,11 @@ proto-update:
 .PHONY: buf-lint
 buf-lint: tools
 	cd $(EXAMPLE_PROTO_DIR) && $(BUF) lint
-	@if [ -d $(PROTO_DIR) ]; then $(BUF) lint $(PROTO_DIR); fi
+	@if $(HAS_PROTOCOLS); then $(BUF) lint $(PROTO_DIR); fi
 
 .PHONY: buf-breaking
 buf-breaking: tools
-	@test -d $(PROTO_DIR) || (echo "Error: $(PROTO_DIR) directory not found" && exit 1)
+	@$(HAS_PROTOCOLS) || (echo "Error: no .proto files under $(PROTO_DIR) (run 'make proto-setup')" && exit 1)
 	$(BUF) breaking $(PROTO_DIR) --against '.git#branch=main,subdir=protocols'
 
 .PHONY: proto-clean

@@ -22,8 +22,8 @@ This guide explains how to use the HTTP REST API module in the microservice temp
 The HTTP module provides:
 - **Spec-first development**: Define your API in `api/swagger.yaml`, generate Go server code
 - **Standard module lifecycle**: Init → Start → Stop → HealthCheck
-- **Middleware chain**: Recovery, logging, CORS, rate limiting
-- **JWT authentication**: Bearer token validation with mock mode
+- **Middleware chain**: Recovery, logging, CORS, rate limiting, `/health` alias
+- **Authentication hook**: Bearer token check via `auth.CheckAuth` with mock mode (real JWT validation is a TODO)
 - **Error mapping**: Service errors → HTTP status codes
 - **Type-safe conversions**: Domain models ↔ API models
 
@@ -40,6 +40,7 @@ The HTTP module provides:
          │  - Logger         │
          │  - CORS           │
          │  - RateLimit      │
+         │  - PathAlias      │
          └─────────┬─────────┘
                    │
          ┌─────────▼─────────┐
@@ -83,12 +84,14 @@ make run
 ### 3. Test Endpoints
 
 ```bash
-# Health check (no authentication required)
+# Health check (no authentication required; also at /api/v1/health)
 curl http://localhost:8080/health
 
-# Get user by email (requires JWT token in mock mode)
+# Get user by email (mock mode accepts any Bearer token). The bundled handler
+# fetches from the external user service, so it returns 503 unless the
+# `users` gRPC client is configured (GRPC_CLIENTS_USERS_ADDRESS=<host:port>).
 curl -H "Authorization: Bearer test-token" \
-  "http://localhost:8080/users?email=test@example.com"
+  "http://localhost:8080/api/v1/users?email=test@example.com"
 ```
 
 ## Configuration
@@ -101,11 +104,10 @@ http:
   host: "0.0.0.0"
   port: 8080
   timeout: "30s"
-  swagger_spec: "./api/swagger.yaml"
   mock_auth: false
   admin_emails:
     - "admin@example.com"
-  
+
   cors:
     enabled: true
     allowed_origins:
@@ -121,7 +123,7 @@ http:
     allowed_headers:
       - "*"
     max_age: 3600
-  
+
   rate_limit:
     enabled: true
     requests_per_sec: 100.0   # per client IP
@@ -148,8 +150,8 @@ http:
         match: "GET /users"
         rate: 30
         period: "1m"
-  
-  auth_service:
+
+  auth_service:            # reserved: not read by any code yet
     address: "localhost:9091"
     timeout: "5s"
 ```
@@ -184,7 +186,7 @@ HTTP_RATE_LIMIT_REDIS_KEY_PREFIX="rl:"
 HTTP_RATE_LIMIT_ROUTES_GETUSERBYEMAIL_RATE=10
 HTTP_RATE_LIMIT_ROUTES_GETUSERBYEMAIL_PERIOD="1m"
 
-# Auth service
+# Auth service (reserved, not used yet)
 HTTP_AUTH_SERVICE_ADDRESS="localhost:9091"
 HTTP_AUTH_SERVICE_TIMEOUT="5s"
 ```
@@ -196,8 +198,8 @@ HTTP_AUTH_SERVICE_TIMEOUT="5s"
 | `enabled` | bool | false | Enable HTTP module |
 | `host` | string | "0.0.0.0" | Host interface to bind |
 | `port` | int | 8080 | Port to listen on |
-| `timeout` | string | "30s" | Request timeout |
-| `swagger_spec` | string | "./api/swagger.yaml" | Path to swagger spec |
+| `timeout` | string | "30s" | Server read/read-header/write timeout |
+| `swagger_spec` | string | "./api/swagger.yaml" | Unused: the spec is embedded in the generated code at `make generate-api` time |
 | `mock_auth` | bool | false | Use mock authentication |
 | `admin_emails` | []string | [] | Admin user emails |
 | `cors.enabled` | bool | true | Enable CORS |
@@ -217,6 +219,8 @@ HTTP_AUTH_SERVICE_TIMEOUT="5s"
 | `rate_limit.redis.key_prefix` | string | "rl:" | Prefix of the Redis limiter keys |
 | `rate_limit.session.header` / `.cookie` | string | "" | Optional session id source, limited in addition to the IP |
 | `rate_limit.routes.<name>.rate` / `.period` / `.burst` / `.match` | int / string / int / string | - / "1s" / rate / "" | Per-route limit |
+| `auth_service.address` | string | "localhost:9091" | Auth service gRPC address (reserved, not used yet) |
+| `auth_service.timeout` | string | "5s" | Auth service request timeout (reserved, not used yet) |
 
 Rate limiting is keyed on the client IP (plus the session id, if configured and present, and for authenticated
 requests the user ID). The port of the TCP peer is ignored. Health endpoints are exempt.
@@ -225,8 +229,6 @@ requests the user ID). The port of the TCP peer is ignored. Health endpoints are
 
 `GET /api/v1/health` (from the spec) and the unversioned alias `GET /health` return 200 when every
 registered module's `HealthCheck` passes and 503 (listing the failing modules) otherwise.
-| `auth_service.address` | string | "localhost:9091" | Auth service gRPC address |
-| `auth_service.timeout` | string | "5s" | Auth service request timeout |
 
 ## Swagger Specification
 
@@ -239,6 +241,7 @@ swagger: "2.0"
 info:
   title: Microservice Template API
   version: 1.0.0
+basePath: /api/v1/   # every path below is served under /api/v1
 
 paths:
   /users:
@@ -346,13 +349,13 @@ make swagger-clean
 
 ```
 internal/http/
-├── models/              # Generated API models
+├── models/              # Generated API models (gitignored)
 │   ├── error.go
 │   ├── health.go
 │   └── user.go
 └── server/              # Generated server code (gitignored)
-    ├── server.go        # HTTP server
-    ├── operations/      # Operation handlers
+    ├── server.go        # Generated server runtime (not used; module.go runs a plain net/http.Server)
+    ├── operations/      # Operation params/responders + API type wired in module.go
     │   ├── health/
     │   └── users/
     └── embedded_spec.go # Embedded swagger spec
@@ -375,7 +378,9 @@ internal/http/
 
 ### Handler Pattern
 
-**File**: `internal/http/handlers/users.go`
+Example of a service-backed handler. The shipped `internal/http/handlers/users.go` has the same shape but
+takes `(svc, grpcClient)` and currently fetches from the external user service via `grpcclient.IClient`
+(503 when the client is nil), mapping errors by message.
 
 ```go
 package handlers
@@ -383,9 +388,9 @@ package handlers
 import (
     "context"
     "net/http"
-    
+
     "github.com/go-openapi/runtime/middleware"
-    
+
     "microservice-template/internal/http/formatter"
     "microservice-template/internal/http/models"
     "microservice-template/internal/http/server/operations/users"
@@ -415,13 +420,13 @@ func (h *GetUserByEmail) Handle(
             WithPayload(DefaultError(http.StatusBadRequest, 
                 service.ErrInvalidInput, nil))
     }
-    
+
     // 2. Call service layer
     ctx := context.Background()
     user, err := h.service.GetUserByEmail(ctx, email)
     if err != nil {
         logger.Log().Errorf("get user by email %s: %s", email, err.Error())
-        
+
         // 3. Map service errors to HTTP status codes
         switch {
         case service.IsInvalidInput(err):
@@ -438,7 +443,7 @@ func (h *GetUserByEmail) Handle(
                 WithPayload(DefaultError(http.StatusInternalServerError, err, nil))
         }
     }
-    
+
     // 4. Convert domain model to API model and return
     return users.NewGetUserByEmailOK().WithPayload(formatter.UserToAPI(user))
 }
@@ -467,14 +472,18 @@ func (h *CreateUser) Handle(
     principal *models.User,
 ) middleware.Responder {
     // Convert API model to domain model
-    domainUser := formatter.UserFromAPI(params.Body)
-    
+    domainUser, err := formatter.UserFromAPI(params.Body)
+    if err != nil {
+        return users.NewCreateUserBadRequest().
+            WithPayload(DefaultError(http.StatusBadRequest, err, nil))
+    }
+
     // Validate
     if err := domainUser.Validate(); err != nil {
         return users.NewCreateUserBadRequest().
             WithPayload(DefaultError(http.StatusBadRequest, err, nil))
     }
-    
+
     // Create user
     ctx := context.Background()
     if err := h.service.CreateUser(ctx, domainUser); err != nil {
@@ -482,7 +491,7 @@ func (h *CreateUser) Handle(
         return users.NewCreateUserInternalServerError().
             WithPayload(DefaultError(http.StatusInternalServerError, err, nil))
     }
-    
+
     // Return created user
     return users.NewCreateUserCreated().
         WithPayload(formatter.UserToAPI(domainUser))
@@ -501,37 +510,32 @@ package formatter
 import (
     "github.com/go-openapi/strfmt"
     "github.com/gofrs/uuid"
-    
+
     apimodels "microservice-template/internal/http/models"
     "microservice-template/internal/models"
 )
 
-// UserToAPI converts domain User to API User
+// UserToAPI converts domain User to API User (nil-safe)
 func UserToAPI(user *models.User) *apimodels.User {
-    email := strfmt.Email(user.Email)
-    name := user.Name
+    if user == nil {
+        return nil
+    }
     status := user.Status.String()
-    
+
     return &apimodels.User{
         UUID:      strfmt.UUID(user.UUID.String()),
-        Email:     &email,
-        Name:      &name,
+        Email:     (*strfmt.Email)(&user.Email),
+        Name:      &user.Name,
         Status:    &status,
         CreatedAt: strfmt.DateTime(user.CreatedAt),
         UpdatedAt: strfmt.DateTime(user.UpdatedAt),
     }
 }
 
-// UserFromAPI converts API User to domain User
-func UserFromAPI(apiUser *apimodels.User) *models.User {
-    status, _ := models.UserStatusFromString(*apiUser.Status)
-    
-    return &models.User{
-        UUID:   uuid.FromStringOrNil(apiUser.UUID.String()),
-        Email:  string(*apiUser.Email),
-        Name:   *apiUser.Name,
-        Status: status,
-    }
+// UserFromAPI converts API User to domain User; nil fields are skipped and an
+// unknown status returns an error.
+func UserFromAPI(apiUser *apimodels.User) (*models.User, error) {
+    // see internal/http/formatter/user.go for the full implementation
 }
 ```
 
@@ -540,7 +544,7 @@ func UserFromAPI(apiUser *apimodels.User) *models.User {
 | Domain Type | API Type | Conversion |
 |-------------|----------|------------|
 | `string` | `strfmt.Email` | `strfmt.Email(str)` / `string(email)` |
-| `uuid.UUID` | `strfmt.UUID` | `strfmt.UUID(id.String())` / `uuid.FromStringOrNil(string(id))` |
+| `uuid.UUID` | `strfmt.UUID` | `strfmt.UUID(id.String())` / `uuid.FromString(id.String())` |
 | `time.Time` | `strfmt.DateTime` | `strfmt.DateTime(t)` / `time.Time(dt)` |
 | `UserStatus` | `string` | `status.String()` / `UserStatusFromString(str)` |
 
@@ -551,8 +555,11 @@ func UserFromAPI(apiUser *apimodels.User) *models.User {
 Middleware is applied in order (alice chain):
 
 ```go
-Recovery() → Logger() → Cors() → RateLimit() → Handler
+Recovery() → Logger() → Cors() → RateLimit() → PathAlias("/health" → "/api/v1/health") → go-swagger API
 ```
+
+Authentication is not a middleware: go-swagger calls `auth.CheckAuth` (wired as `api.JwtAuth`) for
+operations that declare `security: - jwt: []`.
 
 ### Recovery Middleware
 
@@ -565,12 +572,12 @@ Catches panics and returns 500 errors:
 
 ### Logger Middleware
 
-Logs all requests:
+Logs every request (method, request URI, status, duration) at Info level, regardless of status:
 
 ```
-HTTP GET /users?email=test@example.com 200 45.2ms
-HTTP POST /users 201 123.5ms
-HTTP GET /users?email=notfound@example.com 404 12.3ms
+HTTP GET /api/v1/users?email=test@example.com 200 45.2ms
+HTTP POST /api/v1/users 201 123.5ms
+HTTP GET /api/v1/users?email=notfound@example.com 404 12.3ms
 ```
 
 ### CORS Middleware
@@ -592,11 +599,11 @@ http:
     max_age: 3600
 ```
 
-Handles preflight OPTIONS requests automatically.
+Answers preflight `OPTIONS` requests with `204 No Content`.
 
 ### Rate Limit Middleware
 
-Token bucket rate limiter per IP address:
+Token bucket rate limiter per client IP (health endpoints exempt):
 
 ```yaml
 http:
@@ -606,7 +613,7 @@ http:
     burst: 20                 # Allow burst of 20
 ```
 
-Returns `429 Too Many Requests` with `Retry-After` (whole seconds, rounded up) when the limit is exceeded. Limited
+Returns `429 Too Many Requests` (`{"code":429,"message":"rate limit exceeded"}`) with `Retry-After` (whole seconds, rounded up) when the limit is exceeded. Limited
 responses also carry `X-RateLimit-Limit` (the burst) and `X-RateLimit-Remaining`.
 
 **Backends.** `memory` (default) keeps a token bucket per key in each replica. `redis` uses the Redis module's
@@ -667,7 +674,10 @@ http:
   mock_auth: true
 ```
 
-Mock mode returns a test user for any Bearer token:
+Mock mode returns a test user for any `Authorization` header value. Without mock mode every
+request to a protected endpoint is rejected with 401, because real JWT validation is not implemented yet.
+
+Mock user:
 - UUID: `fa734dc4-22e6-41c5-a913-30c302c1ca68`
 - Email: `test@example.com`
 - Name: `Test User`
@@ -675,9 +685,8 @@ Mock mode returns a test user for any Bearer token:
 
 ### Auth Service Integration
 
-See detailed TODO in `internal/http/auth/auth.go` for integration steps.
-
-**Summary**:
+Not implemented yet: `CheckAuth` in `internal/http/auth/auth.go` has a TODO where token validation
+belongs, and the `http.auth_service.*` keys are reserved for it. Suggested steps:
 1. Add auth service gRPC client dependency
 2. Initialize client in `NewAuth()`
 3. Call `ValidateToken()` in `CheckAuth()`
@@ -696,11 +705,11 @@ http:
     - "superadmin@example.com"
 ```
 
-Check in handlers:
+Check in handlers (inject the `*auth.Auth` into the handler; none of the shipped handlers do this yet):
 
 ```go
-if !m.auth.IsAdmin(*principal.Email) {
-    return operations.NewDeleteUserForbidden().
+if !h.auth.IsAdmin(string(*principal.Email)) {
+    return users.NewDeleteUserForbidden().
         WithPayload(DefaultError(http.StatusForbidden, 
             service.ErrForbidden, nil))
 }
@@ -729,13 +738,13 @@ paths:
 
 ### Unit Tests
 
-Test handlers with mock service:
+Test handlers with a mock service and the gRPC client mock (`internal/grpcclient/mock`):
 
 ```go
 func TestGetUserByEmail_Success(t *testing.T) {
     // Setup mock
-    svc := &mockService{
-        getUserByEmailFunc: func(ctx context.Context, email string) (*models.User, error) {
+    grpcClient := &mock.GRPCClient{
+        GetUserByEmailFunc: func(ctx context.Context, email string) (*models.User, error) {
             return &models.User{
                 UUID:  uuid.Must(uuid.NewV4()),
                 Email: email,
@@ -743,15 +752,15 @@ func TestGetUserByEmail_Success(t *testing.T) {
             }, nil
         },
     }
-    
-    handler := NewGetUserByEmail(svc)
-    
+
+    handler := NewGetUserByEmail(&mockService{}, grpcClient)
+
     // Execute
     params := users.GetUserByEmailParams{
         Email: strfmt.Email("test@example.com"),
     }
     responder := handler.Handle(params, principal)
-    
+
     // Assert
     okResponse, ok := responder.(*users.GetUserByEmailOK)
     if !ok {
@@ -769,12 +778,12 @@ curl -v http://localhost:8080/health
 # Get user (with auth)
 curl -v \
   -H "Authorization: Bearer test-token" \
-  "http://localhost:8080/users?email=test@example.com"
+  "http://localhost:8080/api/v1/users?email=test@example.com"
 
 # Test error cases
 curl -v \
   -H "Authorization: Bearer test-token" \
-  "http://localhost:8080/users?email=notfound@example.com"
+  "http://localhost:8080/api/v1/users?email=notfound@example.com"
 ```
 
 ### Run Tests
@@ -873,7 +882,7 @@ paths:
 
 ### Security
 
-1. **TLS/HTTPS**: Add TLS configuration to generated server
+1. **TLS/HTTPS**: Not built in; terminate TLS at a proxy or add it to the `net/http.Server` in `internal/http/module.go`
 2. **CORS**: Use specific origins, not `*`
 3. **Rate Limiting**: Tune based on expected load
 4. **Input Validation**: Validate all inputs in handlers
@@ -891,7 +900,7 @@ paths:
 
 1. **Metrics**: Add Prometheus metrics middleware
 2. **Tracing**: Add distributed tracing (Jaeger, Zipkin)
-3. **Health Checks**: Implement real health checks
+3. **Health Checks**: `/health` aggregates every module's `HealthCheck`; make new modules' checks meaningful
 4. **Logging**: Use structured logging with request IDs
 
 ### Scalability
@@ -912,7 +921,7 @@ http:
   mock_auth: false
   admin_emails:
     - "admin@example.com"
-  
+
   cors:
     enabled: true
     allowed_origins:
@@ -928,13 +937,13 @@ http:
       - "Content-Type"
       - "X-Request-ID"
     max_age: 3600
-  
+
   rate_limit:
     enabled: true
     requests_per_sec: 1000.0
     burst: 50
-  
-  auth_service:
+
+  auth_service:            # reserved, not used yet
     address: "auth-service.internal:9091"
     timeout: "5s"
 ```
@@ -952,7 +961,7 @@ make swagger-validate
 **Issue**: Handler not found
 ```bash
 # Solution: Ensure handler is registered in initAPI()
-api.UsersGetUserByEmailHandler = handlers.NewGetUserByEmail(m.service)
+api.UsersGetUserByEmailHandler = handlers.NewGetUserByEmail(m.service, m.grpcClient)
 ```
 
 **Issue**: CORS errors in browser

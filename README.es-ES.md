@@ -5,16 +5,18 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.23%2B-00ADD8?logo=go)](https://go.dev/)
 
-Una plantilla mínima de microservicios en Go con conexión CLI de Cobra/Viper, versionamiento impulsado por ldflags, registro de actividad con logrus, objetivos de Makefile, pruebas y CI/CD con GitHub Actions (lint/pruebas/construcción en PRs/main más lanzamientos auto-etiquetados en `main`). La estructura es intencionalmente simple para que puedas integrar tus cargas de trabajo de ejecución rápidamente.
+Una plantilla mínima de microservicios en Go con conexión CLI de Cobra/Viper, versionamiento impulsado por ldflags, registro de actividad con logrus, objetivos de Makefile, pruebas y CI/CD con GitHub Actions (generación/lint/pruebas/construcción en PRs/main más lanzamientos auto-etiquetados con semver en `main`). La estructura es intencionalmente simple para que puedas integrar tus cargas de trabajo de ejecución rápidamente.
 
 ## Inicio rápido
-- Requisitos: Go 1.21+ (el módulo establece 1.23/1.24), GNU `make`.
+- Requisitos: Go 1.26+, GNU `make`. Docker es opcional (construcción de imagen, `make lint-docker`).
 - Clona y crea tu rama: `git checkout -b feature/your-branch`.
+- Generar código: `make generate` (protobuf + swagger; el código generado no se commitea, ver [Generación de código](#generación-de-código)).
 - Compilar: `make build` (binario `./microservice-template`).
 - Ejecutar: `make run` (invoca `go run -race cmd/microservice-template.go serve`).
 - Versión: `./microservice-template --version`.
-- Lint: `make lint` (golangci-lint).
-- Probar: `make test` o una prueba única `go test ./... -run TestName -count=1`.
+- Lint: `make lint` (golangci-lint v2 fijado) o `make lint-docker` (misma versión en Docker).
+- Vulnerabilidades: `make vuln` (govulncheck fijado; solo vulnerabilidades alcanzables).
+- Probar: `make test` (detector de carreras) o una prueba única `go test ./... -run TestName -count=1`.
 - Generar + probar: `make test-with-gen` (ejecuta la generación de proto y swagger primero).
 - Generar + lint: `make lint-with-gen` (ejecuta la generación de proto y swagger primero).
 - Pruebas gRPC: `make test-grpc` (ejecuta el paquete gRPC incluyendo integración).
@@ -25,48 +27,51 @@ Una plantilla mínima de microservicios en Go con conexión CLI de Cobra/Viper, 
 - Inicio rápido gRPC: consulta [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md); habilita con `GRPC_ENABLED=true`, prueba con grpcurl; usa protocolos compartidos desde `https://github.com/andskur/protocols-template.git`.
 
 ### Renombrar el proyecto
-- Comando: `make rename NEW_NAME=my-service` (parámetro requerido).
-- NUEVO_NOMBRE válido: letras minúsculas, números, guiones, segmentos opcionales con `/` (ej., `my-service`, `github.com/yourorg/my-service`).
-- Actualizaciones: ruta del módulo e importaciones, vars del Makefile, archivo de entrada, `Use` raíz de Cobra, nombre de la estructura de la API swagger, binario del Dockerfile, referencias en README/AGENTS, remote opcional de git.
-- Después del renombrado, regenera el código generado: `make generate-all` (o al menos `make generate-api` + generación de proto según sea necesario).
-- Verifica después del renombrado: `go test ./...`, `make build`, `./<nuevo-binario> --version`.
+- Comando: `make rename NEW_NAME=my-service` o `make rename NEW_NAME=github.com/your-org/my-service` (parámetro requerido).
+- NEW_NAME es una ruta de módulo Go (se admiten dominios con puntos y elementos con mayúsculas); su último elemento se convierte en el nombre del binario y debe contener solo letras minúsculas, dígitos y guiones.
+- Actualizaciones: ruta del módulo e importaciones, vars del Makefile, archivo de entrada, `Use` raíz de Cobra, Dockerfile (`COPY` y `ENTRYPOINT`), entradas del binario en `.gitignore`/`.dockerignore`, nombre de la base de datos de desarrollo (`<nombre>_dev` en docker-compose, Makefile y config), `go_package` del proto de ejemplo, `go_package_prefix` de buf, documentación, remote opcional de git (`NEW_REMOTE=...`).
+- El código generado nunca se edita en el lugar: rename lo elimina y ejecuta `make generate`, por lo que da igual ejecutar `make generate` antes o después de `make rename`.
+- Verifica después del renombrado: `go build ./... && go test -race ./...`, `docker build .`, `./<nuevo-binario> --version`.
 
 ## Características
 - Simple, pequeña huella usando libs estándar más Cobra/Viper/logrus.
-- **Sistema de módulos** para componentes opcionales (repositorio, servicio, HTTP, gRPC, cola, etc.).
+- **Sistema de módulos** para componentes opcionales (repositorio, servicio, HTTP, servidor/cliente gRPC, WebSocket, puerto de salud).
 - **API REST HTTP** con enfoque de especificación Swagger/OpenAPI primero usando go-swagger.
 - **API gRPC** con generación de código de buffers de protocolo y chequeos de salud.
 - Metadatos de versión inyectados vía ldflags (`pkg/version`).
 - Registro estructurado vía singleton `pkg/logger`.
-- Objetivos Makefile para build/run/lint/test/tidy/update/generate-api.
-- Pipeline CI: lint/test/build en PRs y `main`; pipeline de lanzamiento auto-etiqueta en `main` y publica un lanzamiento en GitHub (solo código fuente).
+- Objetivos Makefile para build/run/lint/test/tidy/update/generate.
+- Pipeline CI: generate/lint/test/build/vulncheck en PRs y `main`; pipeline de lanzamiento auto-etiqueta (semver `vX.Y.Z`) en `main` y publica un lanzamiento en GitHub (solo código fuente).
 - Pruebas incluidas para conexión CLI, valores predeterminados de config, versionamiento, singleton logger, helpers, módulos HTTP y gRPC.
 - Amigable para renombrar: un solo nombre de marcador de posición con objetivo automatizado `make rename`.
 
 ## Estructura del proyecto
 ```
 go-microservice-template/
-├── api/                        # Especificaciones Swagger/OpenAPI
+├── api/                        # Especificación Swagger/OpenAPI + API protobuf de ejemplo (api/proto)
 ├── cmd/                        # Entrada CLI + comandos
 ├── config/                     # Predeterminados de Viper y esquema
 ├── db/migrations/              # Archivos de migración de base de datos (golang-migrate)
-├── docs/                       # Guías adicionales (HTTP_SWAGGER_GUIDE, GRPC_GUIDE)
+├── docs/                       # Guías (HTTP_SWAGGER, GRPC, WEBSOCKET, MODULE_DEVELOPMENT, TEMPLATE_SYNC)
 ├── internal/
 │   ├── application.go          # Conexión de App + registro de módulos
-│   ├── grpc/                   # Módulo gRPC (servidor, interceptores)
+│   ├── grpc/                   # Módulo gRPC (servidor, interceptores, manejadores)
+│   ├── grpcclient/             # Módulo cliente gRPC (envuelve pkg/userservice)
 │   ├── health/                 # Puerto de salud en texto plano (sondas de Kubernetes)
 │   ├── http/                   # Módulo HTTP (manejadores, middleware, autenticación)
 │   ├── module/                 # Interfaz/gestor de módulos
 │   ├── redis/                  # Módulo cliente Redis (opcional)
 │   ├── repository/             # Módulo de repositorio (opcional)
 │   ├── service/                # Módulo de lógica de negocio
+│   ├── websocket/              # Módulo WebSocket (hub, salas, clientes)
 │   └── models/                 # Modelos/enums de dominio
-├── pkg/                        # Paquetes reutilizables (logger, version)
-├── protocols/                  # Definiciones de protocolo extraídas vía subtree (sin ejemplo integrado)
-├── scripts/                    # Scripts de automatización (renombrar)
+├── pkg/                        # Paquetes reutilizables (logger, version, cliente gRPC userservice)
+├── protocols/                  # (opcional) protocolos compartidos añadidos con `make proto-setup` (git subtree)
+├── scripts/                    # Scripts de automatización (renombrar, sincronización swagger, sincronización de plantilla)
+├── buf.gen.yaml                # Generación para ./protocols (override del prefijo go_package)
 ├── .github/workflows/          # Pipelines CI/CD
 ├── Dockerfile                  # Construcción de contenedor multi-etapa
-├── docker-compose.yml          # Stack local (Postgres/app)
+├── docker-compose.yml          # Stack local (Postgres, migraciones, app)
 ├── Makefile                    # Objetivos build/run/lint/test/proto/swagger
 ├── README.md, AGENTS.md        # Documentación y pautas
 └── go.mod, go.sum              # Dependencias
@@ -94,7 +99,12 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 
 ### Habilitar módulos
 
-La configuración puede provenir de variables de entorno (recomendado) o un archivo de configuración (`config.yaml` es opcional). Viper fusiona: flags > env vars > archivo de configuración.
+La configuración puede provenir de variables de entorno (recomendado) o un archivo de configuración opcional. Precedencia: flags > env vars > archivo de configuración > predeterminados.
+
+Búsqueda del archivo de configuración:
+- `--config /ruta/al/archivo.yaml` (o `CONFIG_FILE=/ruta/al/archivo.yaml`): se lee este archivo y debe existir. Cualquier formato soportado por Viper (yaml, json, toml, ...).
+- En otro caso se busca `config.{yaml,yml,json,toml,...}` en `.`, `./config` y `/etc/<nombre-del-binario>`; es opcional.
+- Las env vars siempre sobrescriben los valores del archivo (`http.rate_limit.burst` → `HTTP_RATE_LIMIT_BURST`).
 
 **Ejemplo de env (preferido):**
 ```bash
@@ -197,12 +207,7 @@ TEST_DATABASE_URL="postgres://dev:dev@localhost:5432/microservice_template_dev?s
 
 El módulo HTTP proporciona una API REST con soporte de especificación Swagger/OpenAPI usando go-swagger.
 
-**Instalar go-swagger (una vez):**
-```bash
-make swagger-install
-```
-
-**Generar código del servidor API desde la especificación:**
+**Generar código del servidor API desde la especificación** (go-swagger se instala automáticamente en la versión fijada):
 ```bash
 # Validar la especificación swagger
 make swagger-validate
@@ -224,17 +229,17 @@ make run
 
 **Probar endpoints HTTP:**
 ```bash
-# Chequeo de salud (endpoint público)
+# Chequeo de salud (endpoint público; /health es un alias de /api/v1/health).
+# Devuelve 503 cuando falla el HealthCheck de algún módulo registrado.
 curl http://localhost:8080/health
 
 # Obtener usuario por email (requiere auth en producción, modo mock para dev)
 curl -H "Authorization: Bearer test-token" \
-  "http://localhost:8080/users?email=test@example.com"
+  "http://localhost:8080/api/v1/users?email=test@example.com"
 ```
 
 **Objetivos HTTP disponibles:**
 ```bash
-make swagger-install      # Instalar CLI go-swagger
 make swagger-validate     # Validar especificación swagger
 make generate-api         # Generar código del servidor desde api/swagger.yaml
 make swagger-clean        # Eliminar código generado
@@ -248,7 +253,7 @@ make test-http           # Ejecutar pruebas del módulo HTTP
 - `http.mock_auth` - Usar autenticación mock para desarrollo (predeterminado: false)
 - `http.cors.enabled` - Habilitar CORS (predeterminado: true)
 - `http.rate_limit.enabled` - Habilitar limitación de tasa (predeterminado: false)
-- `http.rate_limit.requests_per_sec` - Límite de tasa (predeterminado: 100.0)
+- `http.rate_limit.requests_per_sec` / `http.rate_limit.burst` - Token bucket por clave (predeterminado: 100.0 / 20)
 - `http.rate_limit.backend` - `memory` (por réplica, predeterminado) o `redis` (límites compartidos entre réplicas;
   requiere `redis.enabled=true`)
 - `http.rate_limit.fail_open` - Si Redis falla: `true` deja pasar la petición (predeterminado), `false` responde 503; el
@@ -259,7 +264,9 @@ make test-http           # Ejecutar pruebas del módulo HTTP
   Alibaba Cloud CDN, solo si el proxy sobrescribe esa cabecera) - Solo se lee si el par TCP está en
   `http.rate_limit.trusted_proxies`; `X-Forwarded-For` solo con `http.rate_limit.trust_forwarded_for=true`
 - `http.rate_limit.redis.key_prefix` - Prefijo de las claves en Redis (predeterminado `rl:`)
+- `http.rate_limit.idle_ttl` - Elimina los limitadores en memoria de clientes inactivos durante este tiempo (predeterminado: 5m)
 - Las respuestas 429 incluyen `Retry-After`
+- Los endpoints de salud (`/health`, `/api/v1/health`) nunca tienen limitación de tasa.
 - Se limita por IP del cliente (y por sesión, si la hay) y, si la petición está autenticada, también por ID de usuario
 
 **Nota de migración (cambio incompatible): `X-Forwarded-For` ahora es opcional.** Antes se leía `X-Forwarded-For`
@@ -346,7 +353,7 @@ make run
 
 # Probar el endpoint
 curl -H "Authorization: Bearer test-token" \
-  "http://localhost:8080/users?email=test@example.com"
+  "http://localhost:8080/api/v1/users?email=test@example.com"
 ```
 
 **Manejo de errores:**
@@ -610,7 +617,7 @@ Esta es una plantilla básica y genérica de microservicios en Go diseñada para
 - Nombre del comando raíz: `microservice-template`.
 - Subcomandos: `serve` (gancho de ejecución actual). Agrega más vía `cmd/<nombre>` y regístralos en la raíz.
 - Salida de versión: `./microservice-template --version` (ldflags poblan `pkg/version`).
-- Ciclo de vida `serve`: `PreRun` registra versión; `RunE` debe iniciar tus cargas de trabajo; `PostRun` siempre detiene la app.
+- Ciclo de vida `serve`: `PreRun` registra versión; `RunE` inicializa y sirve, y siempre detiene la app al retornar (diferido). `serve` retorna al recibir una señal de apagado (salida 0) o cuando el servidor de un módulo falla en tiempo de ejecución (módulos que implementan `module.Failer`), en cuyo caso el proceso sale con código distinto de cero.
 - Agregar un nuevo comando (ejemplo):
   ```go
   // cmd/health/health.go
@@ -633,23 +640,34 @@ Esta es una plantilla básica y genérica de microservicios en Go diseñada para
 
 ## Flujo de trabajo de desarrollo
 - Formato: `gofmt` (usado vía herramientas de Go).
-- Lint: `make lint` (golangci-lint; consulta `.golangci.yml`).
-- Pruebas: `make test` o `go test ./...`; ejemplo de prueba única `go test ./cmd/root -run TestInitializeConfig -count=1`.
+- Lint: `make lint` (golangci-lint v2, versión fijada en el Makefile; consulta `.golangci.yml`). Si el golangci-lint fijado no funciona con tu toolchain local de Go, usa `make lint-docker`.
+- Pruebas: `make test` (`go test -race ./...`); ejemplo de prueba única `go test ./cmd/root -run TestInitializeConfig -count=1`.
 - Compilar: `make build` (CGO deshabilitado; ldflags inyectan info de versión).
 - Deps: `make tidy` después de cambios; `make update` para actualizar módulos.
 
 ## CI/CD
 - Flujos de trabajo: `.github/workflows/ci.yml` y `.github/workflows/release.yml`.
-  - CI (`ci.yml`): en PRs y `main`, ejecuta `make lint`, `make test`, `make build` (Go 1.24) con caché de módulos.
-  - Lanzamiento (`release.yml`): en `main`, vuelve a ejecutar lint/test/build, determina la siguiente etiqueta incremental (`v1`, `v2`, …), empuja la etiqueta y crea un lanzamiento en GitHub con notas autogeneradas (solo código fuente). Usa `GITHUB_TOKEN`; no se necesitan secretos adicionales.
-- Protección de ramas (recomendado): exige que las verificaciones de CI (`lint`, `test`, `build`) pasen antes de fusionar en `main` y limita pushes directos.
+  - CI (`ci.yml`): en PRs y `main`, con Go 1.26 y acciones fijadas por SHA de commit, ejecuta `make generate`, una verificación de `go mod tidy`, validación swagger/buf, `make lint`, `make test` (race), `make build` y `make vuln`; un segundo job construye la imagen Docker (sin publicar) y prueba `/health`.
+  - Lanzamiento (`release.yml`): en `main`, vuelve a ejecutar generate/lint/test/build/vuln, calcula la siguiente etiqueta semver a partir de los commits convencionales desde la última etiqueta `v*` (`BREAKING CHANGE`/`tipo!:` → major, `feat` → minor, si no patch; primer lanzamiento `v1.0.0`), empuja la etiqueta y crea un lanzamiento en GitHub con notas autogeneradas (solo código fuente). Usa `GITHUB_TOKEN`; no se necesitan secretos adicionales.
+- Protección de ramas (recomendado): exige que las verificaciones de CI pasen antes de fusionar en `main` y limita pushes directos.
+
+## Generación de código
+- El código generado (protobuf `*.pb.go`, `internal/http/server`, `internal/http/models`) **no se commitea**. `make generate` es el único punto de entrada y se usa localmente, en CI, en `make rename` y dentro del Dockerfile, así que `git clone && docker build .` funciona sin herramientas locales.
+- Todas las herramientas están fijadas en el Makefile (`SWAGGER_VERSION`, `BUF_VERSION`, `PROTOC_GEN_GO_VERSION`, `PROTOC_GEN_GO_GRPC_VERSION`, `MIGRATE_VERSION`, `GOLANGCI_LINT_VERSION`, `GOVULNCHECK_VERSION`) y se instalan en `./bin` en el primer uso (`make tools`).
+- Protobuf se genera con `buf` y los plugins locales `protoc-gen-go`/`protoc-gen-go-grpc`: no se necesita `protoc` ni acceso de red al registro de Buf.
+- `api/proto/` contiene la API gRPC de ejemplo (`userservice`). Los protocolos compartidos viven en `protocols/` (ver [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md)); `buf.gen.yaml` reescribe su `go_package` para importarlos como `<módulo>/protocols/<ruta>`.
+
+## Docker
+- `docker build .` construye desde un checkout limpio: la etapa builder (golang 1.26, fijada por digest) instala las herramientas fijadas, ejecuta `make generate` y `make build`; la imagen final es `scratch` y se ejecuta como usuario sin privilegios.
+- Ejemplo: `docker run -p 8080:8080 -e HTTP_ENABLED=true <imagen>` y luego `curl localhost:8080/health`.
+- Para usar un archivo de configuración en el contenedor: móntalo y pasa `--config`, p. ej. `docker run -v $PWD/config.yaml:/config.yaml <imagen> serve --config /config.yaml`.
 
 ## Versionamiento
 - `Makefile` inyecta nombre/etiqueta/commit/rama/remote/fecha de compilación en `pkg/version` vía ldflags.
 - `pkg/version` formatea una cadena de versión multi-línea y maneja valores no especificados.
 - Ejemplo de salida:
   ```
-  Template-service v0.0.0
+  Microservice-Template v1.2.3
   Branch main, commit hash: abcdef123
   Origin repository: https://github.com/org/repo
   Compiled at: 2026-01-16 20:58:09 +0000 UTC
@@ -661,12 +679,12 @@ Esta es una plantilla básica y genérica de microservicios en Go diseñada para
 - Ejemplo:
   ```go
   log := logger.Log()
-  log.Infof("starting service", "env=%s", cfg.Env)
+  log.Infof("starting service env=%s", cfg.Env)
   log.Errorf("failed to start: %v", err)
   ```
 
 ## Extender la plantilla
-> **Nota:** Para renombrar un proyecto existente, consulta la sección [Renombrar el proyecto](#renaming-the-project) en Inicio rápido.
+> **Nota:** Para renombrar un proyecto existente, consulta la sección [Renombrar el proyecto](#renombrar-el-proyecto) en Inicio rápido.
 
 - Agregar config: actualiza `Scheme`, `setDefaults` y flags de CLI; prueba la binding como en `cmd/root/root_test.go`.
 - Agregar comandos: crea `cmd/<nombre>` con `cobra.Command`, regístralo en la raíz en `cmd/microservice-template.go`.
@@ -691,14 +709,14 @@ Esto:
 ```bash
 make template-status
 make template-diff       # resumen diff vs template/main
-make template-diff v1.2.0 # diff contra una etiqueta específica
+bash scripts/template-sync.sh diff v1.2.0 # diff contra una etiqueta específica
 ```
 
 ### Sincronizar actualizaciones
 ```bash
 make template-fetch      # obtener últimos cambios de la plantilla
 make template-sync       # fusionar template/main en la rama actual
-make template-sync v1.2.0 # fusionar una etiqueta específica
+bash scripts/template-sync.sh sync v1.2.0 # fusionar una etiqueta específica
 ```
 
 Después de fusionar:
