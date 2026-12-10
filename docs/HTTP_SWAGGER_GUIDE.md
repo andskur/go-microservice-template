@@ -129,6 +129,8 @@ http:
     idle_ttl: "5m"            # evict limiters of idle clients
     trusted_proxies:          # honor X-Forwarded-For only from these peers
       - "10.0.0.0/8"
+    backend: memory           # memory (per replica) | redis (shared; needs redis.enabled)
+    fail_open: true           # redis errors: allow (true) or 503 (false)
   
   auth_service:
     address: "localhost:9091"
@@ -184,8 +186,10 @@ HTTP_AUTH_SERVICE_TIMEOUT="5s"
 | `rate_limit.burst` | int | 20 | Burst size |
 | `rate_limit.idle_ttl` | string | "5m" | Evict per-client limiters idle this long |
 | `rate_limit.trusted_proxies` | []string | [] | Proxy IPs/CIDRs whose `X-Forwarded-For` is honored |
+| `rate_limit.backend` | string | "memory" | `memory` (per replica) or `redis` (shared across replicas; requires `redis.enabled`) |
+| `rate_limit.fail_open` | bool | true | On Redis errors allow the request (`true`) or return 503 (`false`) |
 
-Rate limiting is keyed on the client IP: the port of the TCP peer is ignored, and
+Rate limiting is keyed on the client IP (and, for authenticated requests, also the user ID): the port of the TCP peer is ignored, and
 `X-Forwarded-For` is only used when the peer is a trusted proxy, in which case the client is the
 right-most hop that is not itself a trusted proxy (left-most entries are client-controlled and
 ignored). Health endpoints are exempt.
@@ -577,6 +581,24 @@ http:
 
 Returns `429 Too Many Requests` when limit exceeded.
 
+**Backends.** `memory` (default) keeps a token bucket per key in each replica. `redis` uses the Redis module's
+client and [go-redis/redis_rate](https://github.com/go-redis/redis_rate) (GCRA, one Lua script call per check) so limits
+hold across replicas. `requests_per_sec`/`burst` mean the same for both (sustained rate, max requests at once).
+`backend: redis` without `redis.enabled: true` fails `Init` with a clear error. Each Redis call is bounded to 500ms.
+When Redis errors, `fail_open: true` (default) lets the request through (a warning is logged at most every 10s) and
+`fail_open: false` returns `503`. The HTTP module `HealthCheck` pings Redis for this backend, so `/health` reports it.
+
+**Keys.** Two limits apply:
+
+1. **Client IP** (`ip:<addr>`) in the middleware chain, for every non-health request. It runs before authentication,
+   so it also protects against floods of invalid tokens.
+2. **User ID** (`user:<uuid>`) for authenticated requests. go-swagger authenticates inside `api.Serve`, after the
+   middleware chain, so this check is an `APIAuthorizer` wrapper (`internal/http/ratelimit.go`): the go-openapi runtime
+   calls it right after a successful authentication with the principal, and its errors keep their HTTP code (429/503).
+   Public routes (`security: []`, e.g. health) never reach it.
+
+An authenticated request therefore consumes one token from its IP bucket and one from its user bucket.
+
 ## Authentication
 
 ### Mock Mode (Development)
@@ -818,7 +840,7 @@ paths:
 ### Scalability
 
 1. **Horizontal Scaling**: Run multiple instances behind load balancer
-2. **Rate Limiting**: Implement distributed rate limiting (Redis)
+2. **Rate Limiting**: Use `http.rate_limit.backend: redis` so limits hold across replicas
 3. **Caching**: Use distributed cache (Redis, Memcached)
 4. **Database**: Connection pooling and query optimization
 

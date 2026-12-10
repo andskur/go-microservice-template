@@ -118,9 +118,9 @@ func TestRateLimit_UsesRightMostUntrustedHopFromTrustedProxy(t *testing.T) {
 }
 
 func TestRateLimit_ClientIP(t *testing.T) {
-	rl, err := newRateLimiter(&config.RateLimitConfig{
+	rl, err := NewRateLimiter(&config.RateLimitConfig{
 		Enabled: true, RequestsPerSec: 1, Burst: 1, TrustedProxies: []string{"10.0.0.1", "10.1.0.0/16"},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,23 +169,20 @@ func TestRateLimit_ExemptPaths(t *testing.T) {
 }
 
 func TestRateLimit_EvictsIdleClients(t *testing.T) {
-	rl, err := newRateLimiter(&config.RateLimitConfig{Enabled: true, RequestsPerSec: 1, Burst: 1, IdleTTL: "1m"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	rl := newMemoryLimiter(1, 1, time.Minute)
 	now := time.Unix(1_700_000_000, 0)
 	rl.now = func() time.Time { return now }
 
-	rl.allow("198.51.100.1")
-	rl.allow("198.51.100.2")
+	rl.allowKey("198.51.100.1")
+	rl.allowKey("198.51.100.2")
 	if got := rl.size(); got != 2 {
 		t.Fatalf("size = %d, want 2", got)
 	}
 
 	now = now.Add(45 * time.Second)
-	rl.allow("198.51.100.2") // keeps .2 alive
+	rl.allowKey("198.51.100.2") // keeps .2 alive
 	now = now.Add(30 * time.Second)
-	rl.allow("198.51.100.3")
+	rl.allowKey("198.51.100.3")
 
 	// .1 idle 75s > 1m: evicted; .2 idle 30s and .3 new: kept.
 	if got := rl.size(); got != 2 {
@@ -206,6 +203,8 @@ func TestRateLimit_InvalidConfig(t *testing.T) {
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, IdleTTL: "soon"},
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, TrustedProxies: []string{"not-an-ip"}},
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, TrustedProxies: []string{"10.0.0.0/99"}},
+		{Enabled: true, RequestsPerSec: 1, Burst: 1, Backend: "memcached"},
+		{Enabled: true, RequestsPerSec: 1, Burst: 1, Backend: RateLimitBackendRedis}, // no redis client
 	}
 	for i, cfg := range bad {
 		if _, err := RateLimit(cfg); err == nil {

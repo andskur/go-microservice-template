@@ -1,37 +1,133 @@
 package middlewares
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
-	"golang.org/x/time/rate"
+	goredis "github.com/redis/go-redis/v9"
 
 	"microservice-template/config"
+	"microservice-template/pkg/logger"
 )
 
-// defaultRateLimitIdleTTL is used when http.rate_limit.idle_ttl is not set.
-const defaultRateLimitIdleTTL = 5 * time.Minute
+// Rate limit backends (http.rate_limit.backend).
+const (
+	// RateLimitBackendMemory keeps one token bucket per key in process memory (per replica).
+	RateLimitBackendMemory = "memory"
+	// RateLimitBackendRedis keeps limits in Redis (GCRA) so they hold across replicas.
+	RateLimitBackendRedis = "redis"
+)
 
-// RateLimit returns a per-client token bucket rate limiting middleware.
-//
-// Clients are keyed by IP address (the port of RemoteAddr is ignored). The
-// X-Forwarded-For header is only honored when the direct peer is in
-// cfg.TrustedProxies; the client is then the right-most address in the header
-// that is not itself a trusted proxy. Limiters idle for longer than cfg.IdleTTL
-// are evicted. Requests to exemptPaths (e.g. health checks) are never limited.
-func RateLimit(cfg *config.RateLimitConfig, exemptPaths ...string) (func(http.Handler) http.Handler, error) {
+const (
+	// defaultRateLimitIdleTTL is used when http.rate_limit.idle_ttl is not set.
+	defaultRateLimitIdleTTL = 5 * time.Minute
+	// backendFailureLogInterval throttles "backend unavailable" log lines.
+	backendFailureLogInterval = 10 * time.Second
+	// rateLimitHealthTimeout bounds HealthCheck when the caller sets no deadline.
+	rateLimitHealthTimeout = 2 * time.Second
+)
+
+var (
+	// ErrRateLimited is returned when the key has exhausted its budget.
+	ErrRateLimited = errors.New("rate limit exceeded")
+	// ErrRateLimitUnavailable is returned when the backend fails and fail_open is false.
+	ErrRateLimitUnavailable = errors.New("rate limit backend unavailable")
+)
+
+// limiterBackend decides whether one more request for key may proceed.
+type limiterBackend interface {
+	allow(ctx context.Context, key string) (bool, error)
+}
+
+// RateLimiter limits requests per key (client IP, user ID) with a memory or
+// Redis backend. A disabled RateLimiter (or a nil one) allows everything.
+type RateLimiter struct {
+	backend        limiterBackend
+	redis          goredis.UniversalClient // set for the redis backend (health checks)
+	trusted        []netip.Prefix
+	lastFailureLog atomic.Int64
+	failOpen       bool
+}
+
+// NewRateLimiter builds a RateLimiter from cfg. client is required when
+// cfg.Backend is "redis" and ignored otherwise; it may be nil.
+func NewRateLimiter(cfg *config.RateLimitConfig, client goredis.UniversalClient) (*RateLimiter, error) {
 	if cfg == nil || !cfg.Enabled {
-		return func(next http.Handler) http.Handler { return next }, nil
+		return &RateLimiter{}, nil
 	}
 
-	rl, err := newRateLimiter(cfg)
+	if cfg.RequestsPerSec <= 0 {
+		return nil, fmt.Errorf("rate_limit.requests_per_sec must be > 0, got %v", cfg.RequestsPerSec)
+	}
+	if cfg.Burst <= 0 {
+		return nil, fmt.Errorf("rate_limit.burst must be > 0, got %d", cfg.Burst)
+	}
+
+	trusted, err := parseTrustedProxies(cfg.TrustedProxies)
 	if err != nil {
 		return nil, err
+	}
+
+	rl := &RateLimiter{trusted: trusted, failOpen: cfg.FailOpen}
+
+	switch cfg.Backend {
+	case "", RateLimitBackendMemory:
+		idleTTL, err := parseIdleTTL(cfg.IdleTTL)
+		if err != nil {
+			return nil, err
+		}
+		rl.backend = newMemoryLimiter(cfg.RequestsPerSec, cfg.Burst, idleTTL)
+	case RateLimitBackendRedis:
+		if client == nil {
+			return nil, errors.New("http.rate_limit.backend=redis requires the redis module (set redis.enabled=true)")
+		}
+		backend, err := newRedisLimiter(client, cfg.RequestsPerSec, cfg.Burst)
+		if err != nil {
+			return nil, err
+		}
+		rl.backend = backend
+		rl.redis = client
+	default:
+		return nil, fmt.Errorf("rate_limit.backend must be %q or %q, got %q",
+			RateLimitBackendMemory, RateLimitBackendRedis, cfg.Backend)
+	}
+
+	return rl, nil
+}
+
+// RateLimit returns the per-client-IP middleware for the in-memory backend.
+// It is a shortcut for NewRateLimiter(cfg, nil) followed by Middleware.
+func RateLimit(cfg *config.RateLimitConfig, exemptPaths ...string) (func(http.Handler) http.Handler, error) {
+	rl, err := NewRateLimiter(cfg, nil)
+	if err != nil {
+		return nil, err
+	}
+	return rl.Middleware(exemptPaths...), nil
+}
+
+// Enabled reports whether requests are limited.
+func (rl *RateLimiter) Enabled() bool {
+	return rl != nil && rl.backend != nil
+}
+
+// Middleware returns a middleware that limits requests per client IP.
+//
+// Clients are keyed by IP address (the port of RemoteAddr is ignored). The
+// X-Forwarded-For header is only honored when the direct peer is a trusted
+// proxy; the client is then the right-most address in the header that is not
+// itself a trusted proxy. Requests to exemptPaths (e.g. health checks) are
+// never limited. Over-limit requests get 429; backend failures get 503 unless
+// fail_open is set.
+func (rl *RateLimiter) Middleware(exemptPaths ...string) func(http.Handler) http.Handler {
+	if !rl.Enabled() {
+		return func(next http.Handler) http.Handler { return next }
 	}
 
 	exempt := make(map[string]struct{}, len(exemptPaths))
@@ -46,64 +142,90 @@ func RateLimit(cfg *config.RateLimitConfig, exemptPaths ...string) (func(http.Ha
 				return
 			}
 
-			if !rl.allow(rl.clientIP(r)) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_, _ = w.Write([]byte(`{"code":429,"message":"rate limit exceeded"}`))
-				return
+			switch err := rl.allow(r.Context(), "ip:"+rl.clientIP(r)); {
+			case err == nil:
+				next.ServeHTTP(w, r)
+			case errors.Is(err, ErrRateLimited):
+				writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			default:
+				writeJSONError(w, http.StatusServiceUnavailable, "rate limit backend unavailable")
 			}
-
-			next.ServeHTTP(w, r)
 		})
-	}, nil
+	}
 }
 
-type limiterEntry struct {
-	limiter  *rate.Limiter
-	lastSeen time.Time
+// AllowUser applies the limit to an authenticated user ID. It returns nil,
+// ErrRateLimited or an error wrapping ErrRateLimitUnavailable.
+func (rl *RateLimiter) AllowUser(ctx context.Context, userID string) error {
+	if userID == "" {
+		return nil
+	}
+	return rl.allow(ctx, "user:"+userID)
 }
 
-type rateLimiter struct {
-	now       func() time.Time
-	clients   map[string]*limiterEntry
-	lastSweep time.Time
-	trusted   []netip.Prefix
-	limit     rate.Limit
-	burst     int
-	idleTTL   time.Duration
-	mu        sync.Mutex
+// HealthCheck pings Redis for the redis backend; other backends are always healthy.
+func (rl *RateLimiter) HealthCheck(ctx context.Context) error {
+	if rl == nil || rl.redis == nil {
+		return nil
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, rateLimitHealthTimeout)
+		defer cancel()
+	}
+	if err := rl.redis.Ping(ctx).Err(); err != nil {
+		return fmt.Errorf("redis: %w", err)
+	}
+	return nil
 }
 
-func newRateLimiter(cfg *config.RateLimitConfig) (*rateLimiter, error) {
-	if cfg.RequestsPerSec <= 0 {
-		return nil, fmt.Errorf("rate_limit.requests_per_sec must be > 0, got %v", cfg.RequestsPerSec)
-	}
-	if cfg.Burst <= 0 {
-		return nil, fmt.Errorf("rate_limit.burst must be > 0, got %d", cfg.Burst)
+// allow checks key against the backend and applies the fail-open policy.
+func (rl *RateLimiter) allow(ctx context.Context, key string) error {
+	if !rl.Enabled() {
+		return nil
 	}
 
-	idleTTL := defaultRateLimitIdleTTL
-	if cfg.IdleTTL != "" {
-		d, err := time.ParseDuration(cfg.IdleTTL)
-		if err != nil || d <= 0 {
-			return nil, fmt.Errorf("rate_limit.idle_ttl must be a positive duration, got %q", cfg.IdleTTL)
-		}
-		idleTTL = d
-	}
-
-	trusted, err := parseTrustedProxies(cfg.TrustedProxies)
+	ok, err := rl.backend.allow(ctx, key)
 	if err != nil {
-		return nil, err
+		if rl.failOpen {
+			rl.logFailure("rate limit backend error, allowing request (fail_open): %v", err)
+			return nil
+		}
+		rl.logFailure("rate limit backend error, rejecting request: %v", err)
+		return fmt.Errorf("%w: %w", ErrRateLimitUnavailable, err)
 	}
+	if !ok {
+		return ErrRateLimited
+	}
+	return nil
+}
 
-	return &rateLimiter{
-		now:     time.Now,
-		clients: make(map[string]*limiterEntry),
-		trusted: trusted,
-		limit:   rate.Limit(cfg.RequestsPerSec),
-		burst:   cfg.Burst,
-		idleTTL: idleTTL,
-	}, nil
+// logFailure logs at most once per backendFailureLogInterval to avoid
+// flooding the log while the backend is down.
+func (rl *RateLimiter) logFailure(format string, err error) {
+	now := time.Now().UnixNano()
+	last := rl.lastFailureLog.Load()
+	if now-last < int64(backendFailureLogInterval) || !rl.lastFailureLog.CompareAndSwap(last, now) {
+		return
+	}
+	logger.Log().Warnf(format, err)
+}
+
+func writeJSONError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_, _ = fmt.Fprintf(w, `{"code":%d,"message":%q}`, code, msg)
+}
+
+func parseIdleTTL(value string) (time.Duration, error) {
+	if value == "" {
+		return defaultRateLimitIdleTTL, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("rate_limit.idle_ttl must be a positive duration, got %q", value)
+	}
+	return d, nil
 }
 
 // parseTrustedProxies accepts IP addresses and CIDR prefixes.
@@ -132,7 +254,7 @@ func parseTrustedProxies(values []string) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-func (rl *rateLimiter) isTrusted(addr netip.Addr) bool {
+func (rl *RateLimiter) isTrusted(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	for _, p := range rl.trusted {
 		if p.Contains(addr) {
@@ -142,8 +264,8 @@ func (rl *rateLimiter) isTrusted(addr netip.Addr) bool {
 	return false
 }
 
-// clientIP returns the rate limiting key for the request.
-func (rl *rateLimiter) clientIP(r *http.Request) string {
+// clientIP returns the client IP used as rate limiting key.
+func (rl *RateLimiter) clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		host = r.RemoteAddr // no port (e.g. unix socket or tests)
@@ -190,42 +312,4 @@ func forwardedFor(values []string) []string {
 		}
 	}
 	return hops
-}
-
-// allow reports whether a request from key may proceed.
-func (rl *rateLimiter) allow(key string) bool {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-
-	now := rl.now()
-	rl.sweepLocked(now)
-
-	e, ok := rl.clients[key]
-	if !ok {
-		e = &limiterEntry{limiter: rate.NewLimiter(rl.limit, rl.burst)}
-		rl.clients[key] = e
-	}
-	e.lastSeen = now
-
-	return e.limiter.AllowN(now, 1)
-}
-
-// sweepLocked evicts idle limiters at most once per idleTTL/2.
-func (rl *rateLimiter) sweepLocked(now time.Time) {
-	if now.Sub(rl.lastSweep) < rl.idleTTL/2 {
-		return
-	}
-	rl.lastSweep = now
-	for key, e := range rl.clients {
-		if now.Sub(e.lastSeen) > rl.idleTTL {
-			delete(rl.clients, key)
-		}
-	}
-}
-
-// size returns the number of tracked clients (for tests).
-func (rl *rateLimiter) size() int {
-	rl.mu.Lock()
-	defer rl.mu.Unlock()
-	return len(rl.clients)
 }

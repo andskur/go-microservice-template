@@ -225,6 +225,11 @@ make test-http           # Ejecutar pruebas del módulo HTTP
 - `http.cors.enabled` - Habilitar CORS (predeterminado: true)
 - `http.rate_limit.enabled` - Habilitar limitación de tasa (predeterminado: false)
 - `http.rate_limit.requests_per_sec` - Límite de tasa (predeterminado: 100.0)
+- `http.rate_limit.backend` - `memory` (por réplica, predeterminado) o `redis` (límites compartidos entre réplicas;
+  requiere `redis.enabled=true`)
+- `http.rate_limit.fail_open` - Si Redis falla: `true` deja pasar la petición (predeterminado), `false` responde 503; el
+  health check del módulo HTTP falla mientras Redis no responde
+- Se limita por IP del cliente y, si la petición está autenticada, también por ID de usuario
 
 Para una guía detallada de desarrollo HTTP que incluye agregar nuevos endpoints, autenticación y middleware, consulta [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).
 

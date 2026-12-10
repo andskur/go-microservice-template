@@ -55,7 +55,10 @@ type CORSConfig struct {
 
 // RateLimitConfig holds rate limiting settings.
 type RateLimitConfig struct {
-	IdleTTL string `mapstructure:"idle_ttl"` // Evict per-client limiters idle this long (e.g., "5m")
+	IdleTTL string `mapstructure:"idle_ttl"` // Evict per-client limiters idle this long (e.g., "5m"); memory backend only
+	// Backend stores the limits: "memory" (per replica, default) or "redis"
+	// (shared across replicas; requires redis.enabled=true).
+	Backend string `mapstructure:"backend"`
 	// TrustedProxies lists proxy IPs/CIDRs (e.g. the load balancer subnet) whose
 	// X-Forwarded-For header is honored. Empty = always key on the TCP peer.
 	TrustedProxies []string `mapstructure:"trusted_proxies"`
@@ -63,6 +66,8 @@ type RateLimitConfig struct {
 	RequestsPerSec float64 `mapstructure:"requests_per_sec"`
 	Burst          int     `mapstructure:"burst"`   // Burst size (e.g., 20)
 	Enabled        bool    `mapstructure:"enabled"` // Enable rate limiting middleware
+	// FailOpen allows requests when the backend (Redis) fails; false rejects them with 503.
+	FailOpen bool `mapstructure:"fail_open"`
 }
 
 // AuthServiceConfig holds settings for the external auth (JWT validation) service.

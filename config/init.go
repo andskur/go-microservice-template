@@ -70,6 +70,8 @@ func setDefaults() {
 	viper.SetDefault("http.rate_limit.burst", 20)
 	viper.SetDefault("http.rate_limit.idle_ttl", "5m")
 	viper.SetDefault("http.rate_limit.trusted_proxies", []string{})
+	viper.SetDefault("http.rate_limit.backend", "memory") // memory | redis (redis requires redis.enabled)
+	viper.SetDefault("http.rate_limit.fail_open", true)   // allow requests when the redis backend errors
 
 	// Auth service defaults (for future use)
 	viper.SetDefault("http.auth_service.address", "localhost:9091")

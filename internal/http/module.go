@@ -45,6 +45,7 @@ type Module struct {
 	api         *operations.MicroserviceTemplateAPIAPI
 	handler     http.Handler
 	auth        *auth.Auth
+	rateLimiter *middlewares.RateLimiter
 	server      *http.Server
 	listener    net.Listener
 	failed      chan error
@@ -168,10 +169,14 @@ func (m *Module) Stop(ctx context.Context) error {
 	return nil
 }
 
-// HealthCheck returns module health status.
-func (m *Module) HealthCheck(_ context.Context) error {
+// HealthCheck returns module health status, including the rate limit
+// backend (Redis) when one is configured.
+func (m *Module) HealthCheck(ctx context.Context) error {
 	if !m.serving.Load() {
 		return errors.New("http server not serving")
+	}
+	if err := m.rateLimiter.HealthCheck(ctx); err != nil {
+		return fmt.Errorf("rate limit backend: %w", err)
 	}
 	return nil
 }
@@ -205,9 +210,15 @@ func (m *Module) initAPI() error {
 
 	versionedHealth := path.Join("/", swaggerSpec.BasePath(), "health")
 
-	rateLimit, err := middlewares.RateLimit(m.config.RateLimit, HealthAliasPath, versionedHealth)
+	// Rate limiting: per client IP in the middleware chain (before auth) and
+	// per user ID after authentication (authorizer), see rateLimitAuthorizer.
+	rateLimiter, err := middlewares.NewRateLimiter(m.config.RateLimit, m.redis)
 	if err != nil {
 		return fmt.Errorf("rate limit: %w", err)
+	}
+	m.rateLimiter = rateLimiter
+	if rateLimiter.Enabled() {
+		api.APIAuthorizer = rateLimitAuthorizer(api.APIAuthorizer, rateLimiter)
 	}
 
 	// Build middleware chain
@@ -215,7 +226,7 @@ func (m *Module) initAPI() error {
 		middlewares.Recovery(),
 		middlewares.Logger(),
 		middlewares.Cors(m.config.CORS),
-		rateLimit,
+		rateLimiter.Middleware(HealthAliasPath, versionedHealth),
 		middlewares.PathAlias(HealthAliasPath, versionedHealth),
 	).Then(api.Serve(nil))
 	m.api = api

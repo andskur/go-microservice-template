@@ -257,6 +257,8 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Recovery: catch panics, log stack trace, return 500.
 - Logger: log request method, path, duration, status code; Info for 2xx/3xx, Error for 4xx/5xx.
 - CORS: configurable origins/methods/headers via `http.cors.*` config; preflight support.
+- RateLimit backends: `http.rate_limit.backend` = `memory` (default, per replica) or `redis` (shared; redis_rate GCRA via the Redis module client; `redis.enabled` required, validated in Init). `http.rate_limit.fail_open` (default true) allows on Redis errors, else 503; HTTP `HealthCheck` pings Redis for this backend. Code: `middlewares.NewRateLimiter` (`rate_limit*.go`).
+- Rate limit keys: per client IP in the middleware (before auth) plus per user ID after auth via an `APIAuthorizer` wrapper (`internal/http/ratelimit.go`, 429/503 as go-openapi errors).
 - RateLimit: token bucket per client IP (`net.SplitHostPort(RemoteAddr)`); `X-Forwarded-For` only from `http.rate_limit.trusted_proxies` (right-most untrusted hop); idle limiters evicted after `http.rate_limit.idle_ttl`; health endpoints exempt.
 - Chain with justinas/alice: `alice.New(Recovery(), Logger(), CORS(), RateLimit()).Then(handler)`.
 - Add new middleware in `internal/http/middlewares/`; register in module's `setupRoutes()`.

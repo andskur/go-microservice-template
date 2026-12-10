@@ -228,7 +228,14 @@ make test-http           # Run HTTP module tests
 - `http.rate_limit.enabled` - Enable per-client-IP rate limiting (default: false)
 - `http.rate_limit.requests_per_sec` / `http.rate_limit.burst` - Token bucket per client IP (default: 100.0 / 20)
 - `http.rate_limit.trusted_proxies` - Proxy IPs/CIDRs whose `X-Forwarded-For` is honored (default: none; the TCP peer IP is used). With trusted proxies, the client is the right-most `X-Forwarded-For` hop that is not a trusted proxy.
-- `http.rate_limit.idle_ttl` - Evict limiters of clients idle this long (default: 5m)
+- `http.rate_limit.idle_ttl` - Evict limiters of clients idle this long (default: 5m; memory backend only)
+- `http.rate_limit.backend` - `memory` (per replica, default) or `redis` (limits shared across replicas; GCRA via
+  [redis_rate](https://github.com/go-redis/redis_rate); requires `redis.enabled=true`, otherwise startup fails)
+- `http.rate_limit.fail_open` - When the Redis backend errors: `true` allows the request (default), `false` returns 503.
+  The HTTP module health check fails while the Redis backend is unreachable.
+- Keys: every request is limited per client IP; authenticated requests are additionally limited per user ID (same
+  `requests_per_sec`/`burst`), so a user cannot escape the limit by switching IPs. With `http.mock_auth=true` all
+  requests share the mock user.
 - Health endpoints (`/health`, `/api/v1/health`) are never rate limited.
 
 For detailed HTTP development guide including adding new endpoints, authentication, and middleware, see [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).

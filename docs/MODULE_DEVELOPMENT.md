@@ -577,6 +577,8 @@ internal/
   `httpmod.NewModule(cfg, svc, grpcClient, httpmod.WithRedis(client))`. Options keep existing call sites unchanged when
   more optional dependencies are added.
 - Consumers must treat a `nil` client as "Redis not available" and degrade gracefully.
+- Example consumer: the HTTP rate limiter (`http.rate_limit.backend: redis`) validates in `Init` that the client is
+  present and includes a Redis `PING` in the HTTP module's `HealthCheck`.
 - `Init` fails if `PING` fails; `HealthCheck` runs `PING` (2s timeout when the caller sets none); `Stop` closes the pool
   and is idempotent.
 - Tests use [miniredis](https://github.com/alicebob/miniredis) (in-process, no Docker), including TLS via
