@@ -12,12 +12,16 @@ type GRPCConfig struct {
 	Enabled          bool   `mapstructure:"enabled"`
 }
 
-// GRPCClientConfig holds gRPC client settings for connecting to external services.
+// GRPCClientConfig holds the settings of one gRPC client (one outgoing
+// connection to a peer service). Named clients live under
+// `grpc_clients.<name>.*`; the deprecated single client under `grpc_client.*`.
 type GRPCClientConfig struct {
 	KeepAlive *KeepAliveConfig `mapstructure:"keep_alive"` // Keep-alive settings
-	Address   string           `mapstructure:"address"`    // External service address (e.g., "user-service:9090")
-	Timeout   string           `mapstructure:"timeout"`    // Request timeout (e.g., "30s")
-	Enabled   bool             `mapstructure:"enabled"`    // Enable gRPC client module
+	Address   string           `mapstructure:"address"`    // Peer service address (e.g., "waitlist:9090")
+	Timeout   string           `mapstructure:"timeout"`    // Default per-call timeout (e.g., "30s")
+	// Enabled switches the client on. A named client is enabled by default once
+	// it is declared; the legacy `grpc_client` is disabled by default.
+	Enabled bool `mapstructure:"enabled"`
 }
 
 // KeepAliveConfig holds gRPC keep-alive settings.
@@ -100,7 +104,15 @@ type Scheme struct {
 	// GRPC configuration for gRPC module (optional; nil if disabled).
 	GRPC *GRPCConfig `mapstructure:"grpc"`
 
-	// GRPCClient configuration for gRPC client module (optional; nil if disabled).
+	// GRPCClients holds the named gRPC clients (`grpc_clients.<name>.*`, env
+	// `GRPC_CLIENTS_<NAME>_ADDRESS`). Empty by default: no client is dialed.
+	// Use EnabledGRPCClients to read it together with the legacy GRPCClient.
+	GRPCClients map[string]*GRPCClientConfig `mapstructure:"grpc_clients"`
+
+	// GRPCClient is the single client of earlier template versions (`grpc_client.*`).
+	//
+	// Deprecated: use GRPCClients. When enabled it is registered as the named
+	// client LegacyGRPCClientName, unless grpc_clients already declares that name.
 	GRPCClient *GRPCClientConfig `mapstructure:"grpc_client"`
 
 	// HTTP configuration for HTTP module (optional; nil if disabled).

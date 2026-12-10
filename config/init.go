@@ -40,7 +40,10 @@ func setDefaults() {
 	viper.SetDefault("grpc.max_recv_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.num_stream_workers", 0)
 
-	// gRPC Client module defaults
+	// Named gRPC clients (grpc_clients.<name>.*) get their defaults per name in
+	// RegisterGRPCClients, once the names are known from the config file and env.
+
+	// Legacy single gRPC client (deprecated, see Scheme.GRPCClient)
 	viper.SetDefault("grpc_client.enabled", false)
 	viper.SetDefault("grpc_client.address", "localhost:9090")
 	viper.SetDefault("grpc_client.timeout", "30s")

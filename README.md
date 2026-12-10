@@ -86,7 +86,7 @@ The template includes configuration placeholders for common modules:
 | Service | Business logic orchestrator (optional deps) | n/a | ✅ Implemented (always registered; repository optional) |
 | HTTP | HTTP REST API server with Swagger/OpenAPI | `http` | ✅ Implemented (enabled when `http.enabled` is true) |
 | gRPC Server | gRPC API server | `grpc` | ✅ Implemented (enabled when `grpc.enabled` is true) |
-| gRPC Client | External service client for microservice communication | `grpc_client` | ✅ Implemented (enabled when `grpc_client.enabled` is true) |
+| gRPC Clients | Named clients for calling peer services, one module per client | `grpc_clients.<name>` | ✅ Implemented (none by default; a client is on once its address is set) |
 | WebSocket | WebSocket server with pub/sub and rooms | `websocket` | ✅ Implemented (enabled when `websocket.enabled` is true) |
 
 ### Enabling Modules
@@ -233,30 +233,55 @@ For detailed HTTP development guide including adding new endpoints, authenticati
 
 ### gRPC Client Setup
 
-The gRPC client module enables communication with external gRPC microservices. HTTP handlers use the client to fetch data from external services, making this template ideal for gateway/BFF (Backend for Frontend) patterns.
+The gRPC client module lets a service call any number of peer gRPC services, each through a **named client** (for example a gateway calling `waitlist`, `oracle` and `notifications`). HTTP handlers or services get a typed client by name, making this template a good fit for gateway/BFF (Backend for Frontend) patterns.
 
 **Architecture Overview:**
-- **Hybrid approach**: Pure gRPC client in `pkg/userservice/` (proto types only) + module wrapper in `internal/grpcclient/` (conversions + lifecycle)
-- **HTTP integration**: HTTP handlers receive grpcClient as dependency and use it to fetch from external services
+- **One module per client**: every client under `grpc_clients.<name>` is its own module `grpc-client:<name>` (one connection, its own Init/Stop and health check in the module manager and in `/health`).
+- **Typed lookup by name**: `grpcclient.Client(app.GRPCClients(), "waitlist", waitlistv1.NewWaitlistServiceClient)` returns a `waitlistv1.WaitlistServiceClient` on that client's connection, or `grpcclient.ErrClientNotConfigured`.
+- **Example domain client**: `grpcclient.UserClient` wraps the pure client in `pkg/userservice/` (proto types only) and converts to `internal/models`; the HTTP example uses the client named `users`.
 - **Service independence**: Service layer remains focused on local business logic only
 
-**Enable gRPC client:**
+**Enable clients** (off by default; declaring an address switches a client on):
 ```bash
-export GRPC_CLIENT_ENABLED=true
-export GRPC_CLIENT_ADDRESS="user-service:9090"
-export GRPC_CLIENT_TIMEOUT="30s"
+export GRPC_CLIENTS_WAITLIST_ADDRESS="waitlist:9090"
+export GRPC_CLIENTS_ORACLE_ADDRESS="oracle:9090"
+export GRPC_CLIENTS_ORACLE_TIMEOUT="10s"
 
 # Run the service
 make run
 ```
 
-**Configuration options:**
-- `grpc_client.enabled` - Enable/disable client (default: false)
-- `grpc_client.address` - External service address (default: "localhost:9090")
-- `grpc_client.timeout` - Request timeout (default: "30s")
-- `grpc_client.keep_alive.time` - Keep-alive ping interval (default: "10s")
-- `grpc_client.keep_alive.timeout` - Keep-alive timeout (default: "1s")
-- `grpc_client.keep_alive.permit_without_stream` - Send pings without streams (default: true)
+Or in a config file:
+```yaml
+grpc_clients:
+  waitlist:
+    address: waitlist:9090
+  oracle:
+    address: oracle:9090
+    timeout: 10s
+```
+
+**Configuration options** (per client; env `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_ORACLE_KEEP_ALIVE_TIME`):
+- `grpc_clients.<name>.address` - Peer address (required)
+- `grpc_clients.<name>.enabled` - Switch a declared client off with `false` (default: true)
+- `grpc_clients.<name>.timeout` - Default deadline for unary calls whose context has none (default: "30s"; "0s" = none)
+- `grpc_clients.<name>.keep_alive.time` - Keep-alive ping interval (default: "10s")
+- `grpc_clients.<name>.keep_alive.timeout` - Keep-alive timeout (default: "1s")
+- `grpc_clients.<name>.keep_alive.permit_without_stream` - Send pings without streams (default: true)
+
+Client names are lowercase letters, digits and `_`, starting with a letter (`^[a-z][a-z0-9_]*$`), so they map to env names. A `GRPC_CLIENTS_*` variable with an unknown field (e.g. a typo like `GRPC_CLIENTS_WAITLIST_ADDR`) stops startup with an error. Connections are plaintext for now (mTLS: template issue #25). The health check reports a client as unhealthy only when it is not initialized or shut down, not while the peer is unreachable, so one peer being down does not take this service out of rotation; calls fail with `Unavailable` instead.
+
+**Using a client:**
+```go
+// internal/application.go, after the client modules are initialized
+waitlist, err := grpcclient.Client(app.grpcClients, "waitlist", waitlistv1.NewWaitlistServiceClient)
+if err != nil {
+    return fmt.Errorf("waitlist client: %w", err) // or treat as optional
+}
+httpModule := httpmod.NewModule(app.config.HTTP, app.svc, waitlist)
+```
+
+**Migrating from `grpc_client`:** the single `grpc_client.*` block (`GRPC_CLIENT_ENABLED`, `GRPC_CLIENT_ADDRESS`, ...) still works but is deprecated: when enabled it is registered as the named client `users` (unless `grpc_clients.users` is also set, which wins) and a warning is logged. Replace `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` with `GRPC_CLIENTS_USERS_ADDRESS=x` (and `GRPC_CLIENT_<FIELD>` with `GRPC_CLIENTS_USERS_<FIELD>`). In code, `grpcclient.NewModule(cfg)` is now `grpcclient.NewModule(name, cfg)`; `grpcclient.IClient` no longer has lifecycle methods (the `Module` has them) and is implemented by `grpcclient.UserClient`.
 
 **Handler integration patterns:**
 
@@ -286,8 +311,7 @@ user, err := h.grpcClient.GetUserByEmail(ctx, email)
 # Requires external user-service running on configured address
 export HTTP_ENABLED=true
 export HTTP_MOCK_AUTH=true
-export GRPC_CLIENT_ENABLED=true
-export GRPC_CLIENT_ADDRESS="user-service:9090"
+export GRPC_CLIENTS_USERS_ADDRESS="user-service:9090"
 
 make run
 
@@ -297,7 +321,7 @@ curl -H "Authorization: Bearer test-token" \
 ```
 
 **Error handling:**
-- Returns **503 Service Unavailable** when grpcClient is not configured
+- Returns **503 Service Unavailable** when the `users` client is not configured
 - Maps gRPC errors: `not found` → 404, `invalid input` → 400, `unavailable` → 503
 
 For detailed gRPC development guide including adding new services and proto definitions, see [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md).

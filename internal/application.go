@@ -29,6 +29,9 @@ type App struct {
 	// Services (exposed to transports like HTTP/gRPC)
 	// Will be nil if dependent modules (e.g., repository) are not enabled.
 	svc service.IService
+
+	// Named gRPC clients to peer services (empty when none is configured).
+	grpcClients *grpcclientmod.Clients
 }
 
 // NewApplication creates a new App instance.
@@ -74,13 +77,10 @@ func (app *App) registerModules() error {
 		app.modules.Register(repoModule)
 	}
 
-	// 2. Infrastructure: gRPC Client for external services (optional)
-	var grpcClientModule *grpcclientmod.Module
-	if app.config.GRPCClient != nil && app.config.GRPCClient.Enabled {
-		logger.Log().Info("grpc_client enabled, registering grpc client module")
-
-		grpcClientModule = grpcclientmod.NewModule(app.config.GRPCClient)
-		app.modules.Register(grpcClientModule)
+	// 2. Infrastructure: named gRPC clients for peer services (optional),
+	// one module (connection + health check) per client.
+	if err := app.registerGRPCClients(); err != nil {
+		return err
 	}
 
 	// 3. Business logic: Service module is always registered; repository may be nil
@@ -104,9 +104,9 @@ func (app *App) registerModules() error {
 			return fmt.Errorf("init repository module: %w", err)
 		}
 	}
-	if grpcClientModule != nil {
-		if err := grpcClientModule.Init(ctx); err != nil {
-			return fmt.Errorf("init grpc client module: %w", err)
+	for _, clientModule := range app.grpcClients.Modules() {
+		if err := clientModule.Init(ctx); err != nil {
+			return fmt.Errorf("init grpc client %q: %w", clientModule.ClientName(), err)
 		}
 	}
 	if err := svcModule.Init(ctx); err != nil {
@@ -122,8 +122,15 @@ func (app *App) registerModules() error {
 	if app.config.HTTP != nil && app.config.HTTP.Enabled {
 		logger.Log().Info("http enabled, registering http module")
 
-		// Pass grpcClient to HTTP module (can be nil)
-		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, grpcClientModule)
+		// The example user handler uses the "users" client when it is configured.
+		// Pass a nil interface (not a typed nil) when it is not.
+		var usersClient grpcclientmod.IClient
+		if users, err := grpcclientmod.Client(app.grpcClients, grpcclientmod.UsersClientName,
+			grpcclientmod.NewUserClient); err == nil {
+			usersClient = users
+		}
+
+		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient)
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
 		app.modules.Register(httpModule)
 
@@ -160,6 +167,27 @@ func (app *App) registerModules() error {
 	}
 
 	logger.Log().Infof("registered and initialized %d modules", app.modules.Count())
+	return nil
+}
+
+// registerGRPCClients creates and registers one module per enabled named gRPC
+// client (including the deprecated single grpc_client, as "users").
+func (app *App) registerGRPCClients() error {
+	cfgs, err := app.config.EnabledGRPCClients()
+	if err != nil {
+		return fmt.Errorf("grpc clients config: %w", err)
+	}
+	if legacy := app.config.GRPCClient; legacy != nil && legacy.Enabled {
+		logger.Log().Warnf("grpc_client.* is deprecated; configure grpc_clients.%s.* instead",
+			grpcclientmod.UsersClientName)
+	}
+
+	app.grpcClients = grpcclientmod.NewClients(cfgs)
+	for _, clientModule := range app.grpcClients.Modules() {
+		logger.Log().Infof("grpc client %q enabled, registering %s module",
+			clientModule.ClientName(), clientModule.Name())
+		app.modules.Register(clientModule)
+	}
 	return nil
 }
 
@@ -213,6 +241,12 @@ func (app *App) Version() string {
 // Modules returns the module manager (useful for health checks).
 func (app *App) Modules() *module.Manager {
 	return app.modules
+}
+
+// GRPCClients returns the named gRPC clients. Fetch a typed client with
+// grpcclient.Client(app.GRPCClients(), "<name>", <pb>.New<Service>Client).
+func (app *App) GRPCClients() *grpcclientmod.Clients {
+	return app.grpcClients
 }
 
 // Service returns the service instance.

@@ -114,6 +114,21 @@ grpcurl -plaintext localhost:9090 grpc.health.v1.Health/Check
 3. Add conversion helpers in `internal/grpc/` for your types.
 4. Implement handlers using `service.IService` (or other deps) and register them in `registerHandlers()`.
 
+## Calling Other gRPC Services (named clients)
+
+The server side above is independent of the client side. To call peers, configure one named client per peer and fetch a typed stub by name:
+
+```bash
+export GRPC_CLIENTS_WAITLIST_ADDRESS=waitlist:9090
+export GRPC_CLIENTS_ORACLE_ADDRESS=oracle:9090
+```
+
+```go
+waitlist, err := grpcclient.Client(app.GRPCClients(), "waitlist", waitlistv1.NewWaitlistServiceClient)
+```
+
+Each client is its own module (`grpc-client:<name>`) with its own health check. See the gRPC Client Module Pattern in [MODULE_DEVELOPMENT.md](./MODULE_DEVELOPMENT.md#grpc-client-module-pattern) and the README for all options.
+
 ## Production Notes
 - Keep health checks fast (<2s).
 - Adjust keep-alives and message sizes via config if needed.
