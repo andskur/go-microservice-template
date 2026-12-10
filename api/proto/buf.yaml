@@ -1,4 +1,4 @@
-# Buf module for the bundled example protobuf API (api/proto/userservice).
+# Buf module for the bundled example protobuf APIs (api/proto/userservice, api/proto/authservice).
 # It lives outside ./protocols so that `make proto-setup` can add a shared
 # protocols repository there as a git subtree without conflicts.
 version: v2

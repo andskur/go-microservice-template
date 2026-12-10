@@ -20,6 +20,7 @@ grpc:
   max_send_msg_size: 62914560   # 60MB
   max_recv_msg_size: 62914560   # 60MB
   num_stream_workers: 0         # 0 uses default
+  trust_auth_metadata: false    # accept x-auth-* principal metadata from callers (see below)
 ```
 
 Env vars map with uppercase and underscores (e.g., `GRPC_ENABLED`, `GRPC_PORT`).
@@ -201,6 +202,31 @@ Probe a TLS server:
 ```bash
 grpcurl -cacert ca.crt -cert tls.crt -key tls.key localhost:9090 list
 ```
+
+## Auth metadata (trust model)
+
+The HTTP (and WebSocket) edge validates bearer tokens with the auth service and forwards the
+principal to downstream gRPC services as metadata. Every connection built by `grpcclient.Dial` has
+interceptors (`auth.UnaryClientInterceptor`, `auth.StreamClientInterceptor`) that set, from
+`auth.FromContext(ctx)`:
+
+| Key | Value |
+|-----|-------|
+| `x-auth-user-id` | principal user id |
+| `x-auth-claims-bin` | JSON `{email, roles, claims, expires_at}` (binary header) |
+
+Any caller can send these keys, so the gRPC server does **not** trust them by default:
+
+- `grpc.trust_auth_metadata=false` (default): `x-auth-*` metadata is removed before handlers run.
+- `grpc.trust_auth_metadata=true`: the server decodes the metadata and stores the principal in the
+  handler context (`auth.FromContext(ctx)`), so it is also forwarded on further outgoing calls.
+  With `grpc.tls.enabled=true` this only applies to callers that presented a **verified client
+  certificate** (mTLS); others are stripped. Without TLS, trust is a deployment decision: enable it
+  only when the port is reachable exclusively by your gateway (private network, network policy).
+
+Recommended: run gateway → service traffic over mTLS (`grpc.tls.require_client_cert=true`) and
+enable `trust_auth_metadata` only on internal services behind the gateway. Env:
+`GRPC_TRUST_AUTH_METADATA=true`.
 
 ## Production Notes
 - Keep health checks fast (<2s).

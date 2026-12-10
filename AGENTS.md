@@ -109,9 +109,9 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Module implementation: `internal/grpc/` (Init/Start/Stop/HealthCheck).
 - Handler registration is uncommented in `internal/grpc/module.go` (`registerHandlers`).
 - Health: standard `grpc.health.v1` service registered automatically.
-- Middleware: logging + recovery (no Sentry). Logging at Info for requests, Error for failures.
+- Middleware: logging + recovery (no Sentry) + auth metadata policy (`x-auth-*` stripped unless `grpc.trust_auth_metadata=true`). Logging at Info for requests, Error for failures.
 - Proto conversions live in `internal/grpc/` (keep models free of proto deps).
-- The bundled example API is `api/proto/userservice` (imported as `<module>/api/proto/userservice`). Shared protocols are added under `protocols/` via subtree and generated with a `go_package_prefix` override (`buf.gen.yaml`) so they import as `<module>/protocols/...`.
+- The bundled example APIs are `api/proto/userservice` and `api/proto/authservice` (auth contract example), imported as `<module>/api/proto/<name>`. Shared protocols are added under `protocols/` via subtree and generated with a `go_package_prefix` override (`buf.gen.yaml`) so they import as `<module>/protocols/...`.
 
 ### Protobuf Workflow
 - Targets in Makefile:
@@ -194,8 +194,8 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Module implementation: `internal/http/` (Init/Start/Stop/HealthCheck).
 - Uses go-swagger for spec-first API development (Swagger 2.0 format).
 - API spec: `api/swagger.yaml`; generated server code in `internal/http/server/` (gitignored).
-- Middleware chain (justinas/alice): Recovery → Logger → CORS → RateLimit → Handler.
-- Auth: JWT validation in `internal/http/auth/auth.go`; mock mode for local dev with `http.mock_auth=true`.
+- Middleware chain (justinas/alice): StripAuthHeaders → Recovery → Logger → CORS → RateLimit → Handler.
+- Auth: token validation via the auth service (`internal/authclient` + `internal/http/auth`, see HTTP Authentication); mock mode for local dev with `http.mock_auth=true`.
 - Handler pattern: struct with dependencies → `Handle(w http.ResponseWriter, r *http.Request)` method.
 - Error mapping: service errors map to HTTP status (ErrNotFound → 404, ErrInvalidInput → 400, ErrRepositoryUnavailable → 503).
 - Model conversions: `internal/http/formatter/` package converts domain models ↔ API models (generated from swagger).
@@ -261,12 +261,12 @@ No other AGENTS.md or Cursor/Copilot rules found.
   ```
 
 ### HTTP Authentication
-- JWT validation in `internal/http/auth/auth.go` via `Authenticate()` middleware.
-- Production: validates JWT signature, checks expiration, extracts claims (user ID, email, admin flag).
-- Development: use `http.mock_auth=true` to bypass validation (accepts any Bearer token).
-- Auth service integration: detailed TODO in `auth.go` for future external auth service integration.
-- Protected routes: apply `Authenticate()` middleware in handler chain.
-- Claims stored in request context; retrieve with `auth.GetUserID(r)`, `auth.GetEmail(r)`, `auth.IsAdmin(r)`.
+- Auth service client: `internal/authclient` (`auth-client` module), registered by `app.registerAuthClient()` at the infra stage when `http.auth_service.enabled=true`; dials via `grpcclient.Dial` (`http.auth_service.{address,timeout,tls.*}`); implements `auth.Validator` (`AuthService.ValidateToken`, example contract `api/proto/authservice/auth.proto`; real projects keep it in the protocols repo). Separate module so HTTP and WebSocket share it.
+- Transport-neutral primitives in `internal/auth`: `Principal` (user id, email, roles, claims, expiry), `WithPrincipal`/`FromContext`, `ErrUnauthenticated`/`ErrUnavailable`, `CachedValidator` (TTL `cache_ttl` default 5s / `0s` off, LRU `cache_size` default 10000, SHA-256 keys, no negative caching, never past token expiry), gRPC metadata helpers + client interceptors.
+- `internal/http/auth`: `Auth.Authenticator` replaces `api.APIKeyAuthenticator` (go-openapi `APIKeyAuthCtx`), so the principal is in `params.HTTPRequest.Context()`; handler principal is `*models.User`. Mapping: unauthenticated/invalid/expired → 401, unavailable/deadline → 503, else 500 (logged). Auth service disabled and not mocked → 401.
+- `http.mock_auth=true`: any bearer token → fixed mock user/principal. Admin check: `Auth.IsAdmin(email)` (`http.admin_emails`).
+- Propagation: `grpcclient.DialOptions` installs `auth.UnaryClientInterceptor`/`StreamClientInterceptor` → outgoing `x-auth-user-id`, `x-auth-claims-bin` (JSON). Pass the request ctx to outgoing calls.
+- Anti-spoofing: `middlewares.StripAuthHeaders` (first in chain) drops inbound `X-Auth-*` headers; the gRPC server strips `x-auth-*` metadata unless `grpc.trust_auth_metadata=true` (and, with `grpc.tls.enabled`, only from peers with a verified client cert).
 
 ### HTTP Middleware
 - Recovery: catch panics, log stack trace, return 500.

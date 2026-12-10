@@ -2,29 +2,28 @@ package auth
 
 import (
 	"context"
+	stderrors "errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
-	"microservice-template/internal/models"
+	"github.com/go-openapi/errors"
+
+	"microservice-template/internal/auth"
+	"microservice-template/internal/http/models"
 )
 
-// mockService is a mock implementation of service.IService for testing.
-type mockService struct {
-	CreateUserFunc     func(ctx context.Context, user *models.User) error
-	GetUserByEmailFunc func(ctx context.Context, email string) (*models.User, error)
+// fakeValidator returns a fixed result and records the token it saw.
+type fakeValidator struct {
+	principal *auth.Principal
+	err       error
+	gotToken  string
 }
 
-func (m *mockService) CreateUser(_ context.Context, user *models.User) error {
-	if m.CreateUserFunc != nil {
-		return m.CreateUserFunc(context.Background(), user)
-	}
-	return nil
-}
-
-func (m *mockService) GetUserByEmail(_ context.Context, email string) (*models.User, error) {
-	if m.GetUserByEmailFunc != nil {
-		return m.GetUserByEmailFunc(context.Background(), email)
-	}
-	return nil, nil
+func (f *fakeValidator) Validate(_ context.Context, token string) (*auth.Principal, error) {
+	f.gotToken = token
+	return f.principal, f.err
 }
 
 func TestNewAuth(t *testing.T) {
@@ -33,216 +32,184 @@ func TestNewAuth(t *testing.T) {
 		adminEmails []string
 		mocked      bool
 	}{
-		{
-			name:        "create auth with no admins",
-			mocked:      false,
-			adminEmails: []string{},
-		},
-		{
-			name:        "create auth with admins",
-			mocked:      false,
-			adminEmails: []string{"admin1@example.com", "admin2@example.com"},
-		},
-		{
-			name:        "create auth in mock mode",
-			mocked:      true,
-			adminEmails: []string{},
-		},
+		{name: "no admins", adminEmails: []string{}},
+		{name: "admins", adminEmails: []string{"admin1@example.com", "admin2@example.com"}},
+		{name: "mock mode", mocked: true, adminEmails: []string{}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := &mockService{}
-			auth := NewAuth(svc, tt.mocked, tt.adminEmails)
-
-			if auth == nil {
-				t.Fatal("NewAuth returned nil")
+			a := NewAuth(nil, tt.mocked, tt.adminEmails)
+			if a.mocked != tt.mocked {
+				t.Errorf("expected mocked=%v, got %v", tt.mocked, a.mocked)
 			}
-
-			if auth.mocked != tt.mocked {
-				t.Errorf("expected mocked=%v, got %v", tt.mocked, auth.mocked)
-			}
-
-			if len(auth.admins) != len(tt.adminEmails) {
-				t.Errorf("expected %d admins, got %d", len(tt.adminEmails), len(auth.admins))
-			}
-
-			for _, email := range tt.adminEmails {
-				if _, ok := auth.admins[email]; !ok {
-					t.Errorf("admin email %s not found in admins map", email)
-				}
+			if len(a.admins) != len(tt.adminEmails) {
+				t.Errorf("expected %d admins, got %d", len(tt.adminEmails), len(a.admins))
 			}
 		})
 	}
 }
 
-func TestAuth_CheckAuth_MockMode(t *testing.T) {
-	svc := &mockService{}
-	auth := NewAuth(svc, true, []string{})
-
-	user, err := auth.CheckAuth("Bearer test-token")
-	if err != nil {
-		t.Fatalf("CheckAuth failed in mock mode: %v", err)
-	}
-
-	if user == nil {
-		t.Fatal("CheckAuth returned nil user in mock mode")
-	}
-
-	if user.UUID == "" {
-		t.Error("mock user has empty UUID")
-	}
-
-	if user.Email == nil || *user.Email == "" {
-		t.Error("mock user has empty email")
-	}
-
-	if user.Name == nil || *user.Name == "" {
-		t.Error("mock user has empty name")
-	}
-
-	if user.Status == nil || *user.Status == "" {
-		t.Error("mock user has empty status")
-	}
-}
-
-func TestAuth_CheckAuth_NonMockMode(t *testing.T) {
-	svc := &mockService{}
-	auth := NewAuth(svc, false, []string{})
-
-	// Non-mock mode should return unauthorized (since the auth service is not integrated)
-	user, err := auth.CheckAuth("Bearer valid-token")
-	if err == nil {
-		t.Error("expected error in non-mock mode, got nil")
-	}
-
-	if user != nil {
-		t.Errorf("expected nil user on error, got %v", user)
-	}
-}
-
-func TestAuth_CheckAuth_TokenPrefixStripping(t *testing.T) {
-	svc := &mockService{}
-	auth := NewAuth(svc, true, []string{})
+func TestAuth_CheckAuthCtx(t *testing.T) {
+	principal := &auth.Principal{UserID: "u1", Email: "u1@example.com", Claims: map[string]string{"name": "U One"}}
 
 	tests := []struct {
-		name  string
-		token string
+		validator  *fakeValidator
+		name       string
+		token      string
+		wantToken  string
+		wantCode   int32 // 0 = success
+		nilValidat bool
 	}{
-		{
-			name:  "token with Bearer prefix",
-			token: "Bearer test-token",
-		},
-		{
-			name:  "token without Bearer prefix",
-			token: "test-token",
-		},
+		{name: "valid token", token: "Bearer abc", validator: &fakeValidator{principal: principal}, wantToken: "abc"},
+		{name: "valid token without prefix", token: "abc", validator: &fakeValidator{principal: principal},
+			wantToken: "abc"},
+		{name: "empty token", token: "Bearer ", validator: &fakeValidator{principal: principal},
+			wantCode: http.StatusUnauthorized},
+		{name: "no auth service", token: "Bearer abc", nilValidat: true, wantCode: http.StatusUnauthorized},
+		{name: "invalid token", token: "Bearer abc",
+			validator: &fakeValidator{err: fmt.Errorf("%w: expired", auth.ErrUnauthenticated)},
+			wantCode:  http.StatusUnauthorized},
+		{name: "auth service unavailable", token: "Bearer abc",
+			validator: &fakeValidator{err: fmt.Errorf("%w: down", auth.ErrUnavailable)},
+			wantCode:  http.StatusServiceUnavailable},
+		{name: "internal error", token: "Bearer abc",
+			validator: &fakeValidator{err: stderrors.New("boom")},
+			wantCode:  http.StatusInternalServerError},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			user, err := auth.CheckAuth(tt.token)
-			if err != nil {
-				t.Fatalf("CheckAuth failed: %v", err)
+			var v auth.Validator
+			if !tt.nilValidat {
+				v = tt.validator
+			}
+			a := NewAuth(v, false, nil)
+
+			ctx, user, err := a.CheckAuthCtx(context.Background(), tt.token)
+			if tt.wantCode != 0 {
+				assertAuthError(ctx, t, user, err, tt.wantCode)
+				return
 			}
 
-			if user == nil {
-				t.Fatal("CheckAuth returned nil user")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tt.validator.gotToken != tt.wantToken {
+				t.Errorf("validator saw token %q, want %q", tt.validator.gotToken, tt.wantToken)
+			}
+			u, ok := user.(*models.User)
+			if !ok || string(u.UUID) != "u1" || string(*u.Email) != "u1@example.com" || *u.Name != "U One" {
+				t.Fatalf("unexpected user: %#v", user)
+			}
+			if auth.FromContext(ctx) != principal {
+				t.Fatal("principal not stored in context")
+			}
+		})
+	}
+}
+
+func assertAuthError(ctx context.Context, t *testing.T, user any, err error, wantCode int32) {
+	t.Helper()
+	var apiErr errors.Error
+	if !stderrors.As(err, &apiErr) || apiErr.Code() != wantCode {
+		t.Fatalf("got error %v, want code %d", err, wantCode)
+	}
+	if user != nil {
+		t.Fatalf("expected no user on error, got %v", user)
+	}
+	if auth.FromContext(ctx) != nil {
+		t.Fatal("principal must not be set on error")
+	}
+}
+
+func TestAuth_CheckAuth_MockMode(t *testing.T) {
+	// The validator must not be consulted in mock mode.
+	a := NewAuth(&fakeValidator{err: auth.ErrUnavailable}, true, nil)
+
+	for _, token := range []string{"Bearer test-token", "test-token"} {
+		user, err := a.CheckAuth(token)
+		if err != nil {
+			t.Fatalf("CheckAuth(%q) failed in mock mode: %v", token, err)
+		}
+		if string(user.UUID) != "fa734dc4-22e6-41c5-a913-30c302c1ca68" ||
+			string(*user.Email) != "test@example.com" || *user.Name != "Test User" || *user.Status != "active" {
+			t.Fatalf("unexpected mock user: %+v", user)
+		}
+	}
+
+	ctx, _, err := a.CheckAuthCtx(context.Background(), "Bearer x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := auth.FromContext(ctx); p == nil || p.UserID != "fa734dc4-22e6-41c5-a913-30c302c1ca68" {
+		t.Fatalf("mock principal not in context: %+v", p)
+	}
+}
+
+// TestAuth_Authenticator checks the go-swagger authenticator: the principal
+// reaches the request context and the error status is preserved.
+func TestAuth_Authenticator(t *testing.T) {
+	for _, tc := range []struct {
+		validator *fakeValidator
+		name      string
+		wantCode  int32
+	}{
+		{name: "ok", validator: &fakeValidator{principal: &auth.Principal{UserID: "u1"}}},
+		{name: "unavailable", validator: &fakeValidator{err: auth.ErrUnavailable},
+			wantCode: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			authenticator := NewAuth(tc.validator, false, nil).Authenticator("Authorization", "header", nil)
+
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
+			req.Header.Set("Authorization", "Bearer abc")
+
+			applies, user, err := authenticator.Authenticate(req)
+			if !applies {
+				t.Fatal("authenticator does not apply")
+			}
+			if tc.wantCode != 0 {
+				var apiErr errors.Error
+				if !stderrors.As(err, &apiErr) || apiErr.Code() != tc.wantCode {
+					t.Fatalf("got %v, want code %d", err, tc.wantCode)
+				}
+				return
+			}
+			if err != nil || user == nil {
+				t.Fatalf("unexpected result: %v, %v", user, err)
+			}
+			if p := auth.FromContext(req.Context()); p == nil || p.UserID != "u1" {
+				t.Fatalf("principal not in request context: %+v", p)
 			}
 		})
 	}
 }
 
 func TestAuth_IsAdmin(t *testing.T) {
-	svc := &mockService{}
-	adminEmails := []string{"admin1@example.com", "admin2@example.com"}
-	auth := NewAuth(svc, false, adminEmails)
+	a := NewAuth(nil, false, []string{"admin1@example.com", "admin2@example.com"})
 
 	tests := []struct {
-		name     string
 		email    string
 		expected bool
 	}{
-		{
-			name:     "admin email 1",
-			email:    "admin1@example.com",
-			expected: true,
-		},
-		{
-			name:     "admin email 2",
-			email:    "admin2@example.com",
-			expected: true,
-		},
-		{
-			name:     "non-admin email",
-			email:    "user@example.com",
-			expected: false,
-		},
-		{
-			name:     "empty email",
-			email:    "",
-			expected: false,
-		},
-		{
-			name:     "case sensitive check",
-			email:    "ADMIN1@EXAMPLE.COM",
-			expected: false, // emails are case-sensitive in our implementation
-		},
+		{"admin1@example.com", true},
+		{"admin2@example.com", true},
+		{"user@example.com", false},
+		{"", false},
+		{"ADMIN1@EXAMPLE.COM", false}, // case-sensitive
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := auth.IsAdmin(tt.email)
-			if result != tt.expected {
-				t.Errorf("IsAdmin(%s) = %v, expected %v", tt.email, result, tt.expected)
-			}
-		})
+		if got := a.IsAdmin(tt.email); got != tt.expected {
+			t.Errorf("IsAdmin(%q) = %v, want %v", tt.email, got, tt.expected)
+		}
 	}
 }
 
-func TestAuth_MockUser(t *testing.T) {
-	svc := &mockService{}
-	auth := NewAuth(svc, true, []string{})
-
-	user := auth.mockUser()
-
-	if user == nil {
-		t.Fatal("mockUser returned nil")
-	}
-
-	// Check UUID format
-	if user.UUID == "" {
-		t.Error("mock user UUID is empty")
-	}
-
-	// Expected UUID (lowercase from gofrs/uuid)
-	expectedUUID := "fa734dc4-22e6-41c5-a913-30c302c1ca68"
-	if string(user.UUID) != expectedUUID {
-		t.Errorf("expected UUID %s, got %s", expectedUUID, user.UUID)
-	}
-
-	// Check email
-	if user.Email == nil {
-		t.Fatal("mock user email is nil")
-	}
-	expectedEmail := "test@example.com"
-	if string(*user.Email) != expectedEmail {
-		t.Errorf("expected email %s, got %s", expectedEmail, *user.Email)
-	}
-
-	// Check name
-	if user.Name == nil {
-		t.Fatal("mock user name is nil")
-	}
-	if *user.Name != "Test User" {
-		t.Errorf("expected name 'Test User', got '%s'", *user.Name)
-	}
-
-	// Check status
-	if user.Status == nil {
-		t.Fatal("mock user status is nil")
-	}
-	if *user.Status != "active" {
-		t.Errorf("expected status 'active', got '%s'", *user.Status)
+func TestUserFromPrincipal_Minimal(t *testing.T) {
+	u := UserFromPrincipal(&auth.Principal{UserID: "u1"})
+	if string(u.UUID) != "u1" || u.Email != nil || u.Name != nil || *u.Status != "active" {
+		t.Fatalf("unexpected user: %+v", u)
 	}
 }

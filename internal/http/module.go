@@ -16,8 +16,9 @@ import (
 	"github.com/justinas/alice"
 
 	"microservice-template/config"
+	"microservice-template/internal/auth"
 	"microservice-template/internal/grpcclient"
-	"microservice-template/internal/http/auth"
+	httpauth "microservice-template/internal/http/auth"
 	"microservice-template/internal/http/handlers"
 	"microservice-template/internal/http/middlewares"
 	httpserver "microservice-template/internal/http/server"
@@ -43,7 +44,8 @@ type Module struct {
 	healthCheck handlers.HealthChecker
 	api         *operations.MicroserviceTemplateAPIAPI
 	handler     http.Handler
-	auth        *auth.Auth
+	validator   auth.Validator // token validation (auth service); nil = disabled
+	auth        *httpauth.Auth
 	server      *http.Server
 	listener    net.Listener
 	failed      chan error
@@ -73,6 +75,13 @@ func (m *Module) SetGRPCClients(clients *grpcclient.Clients) {
 	m.grpcClients = clients
 }
 
+// SetAuthValidator sets the token validator (the auth-client module) used for
+// protected endpoints. nil (the default) rejects protected requests with 401
+// unless http.mock_auth is true. Must be called before Init.
+func (m *Module) SetAuthValidator(v auth.Validator) {
+	m.validator = v
+}
+
 // Name returns the module identifier.
 func (m *Module) Name() string {
 	return "http"
@@ -83,7 +92,11 @@ func (m *Module) Init(_ context.Context) error {
 	logger.Log().Infof("initializing %s module", m.Name())
 
 	// Initialize auth
-	m.auth = auth.NewAuth(m.service, m.config.MockAuth, m.config.AdminEmails)
+	if m.validator == nil && !m.config.MockAuth {
+		logger.Log().Warn("http: no auth service configured (http.auth_service.enabled=false); " +
+			"protected endpoints reject all requests with 401")
+	}
+	m.auth = httpauth.NewAuth(m.validator, m.config.MockAuth, m.config.AdminEmails)
 
 	// Initialize API
 	if err := m.initAPI(); err != nil {
@@ -180,8 +193,11 @@ func (m *Module) initAPI() error {
 	// Configure logger
 	api.Logger = logger.Log().Infof
 
-	// Configure auth
+	// Configure auth: the context-aware authenticator stores the principal in
+	// the request context so outgoing gRPC calls made with
+	// params.HTTPRequest.Context() forward it (x-auth-* metadata).
 	api.JwtAuth = m.auth.CheckAuth
+	api.APIKeyAuthenticator = m.auth.Authenticator
 
 	// Register handlers - pass grpcClient for external service access
 	api.UsersGetUserByEmailHandler = handlers.NewGetUserByEmail(m.service, m.grpcClient)
@@ -205,6 +221,7 @@ func (m *Module) initAPI() error {
 
 	// Build middleware chain
 	m.handler = alice.New(
+		middlewares.StripAuthHeaders(),
 		middlewares.Recovery(),
 		middlewares.Logger(),
 		middlewares.Cors(m.config.CORS),

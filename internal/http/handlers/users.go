@@ -40,7 +40,12 @@ func (h *GetUserByEmail) Handle(params users.GetUserByEmailParams, _ *models.Use
 			WithPayload(DefaultError(http.StatusBadRequest, service.ErrInvalidInput, nil))
 	}
 
+	// The request context carries the authenticated principal, which the gRPC
+	// client forwards to the external service as x-auth-* metadata.
 	ctx := context.Background()
+	if params.HTTPRequest != nil {
+		ctx = params.HTTPRequest.Context()
+	}
 
 	// Fetch user from external service via gRPC client
 	// NOTE: Currently fetching ONLY from external service.
