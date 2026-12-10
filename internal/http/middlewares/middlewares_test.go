@@ -17,7 +17,7 @@ func TestRecovery(t *testing.T) {
 	})
 
 	// Wrap with recovery middleware
-	handler := Recovery()(panicHandler)
+	handler := Recovery(nil)(panicHandler)
 
 	// Create test request
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/test", nil)
@@ -50,7 +50,7 @@ func TestRecovery_NoError(t *testing.T) {
 	})
 
 	// Wrap with recovery middleware
-	handler := Recovery()(normalHandler)
+	handler := Recovery(nil)(normalHandler)
 
 	// Create test request
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/test", nil)

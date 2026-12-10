@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-openapi/loads"
+	"github.com/go-openapi/runtime"
 	"github.com/justinas/alice"
 	goredis "github.com/redis/go-redis/v9"
 
@@ -21,8 +22,10 @@ import (
 	"microservice-template/internal/http/auth"
 	"microservice-template/internal/http/handlers"
 	"microservice-template/internal/http/middlewares"
+	"microservice-template/internal/http/models"
 	httpserver "microservice-template/internal/http/server"
 	"microservice-template/internal/http/server/operations"
+	"microservice-template/internal/reporter"
 	"microservice-template/internal/service"
 	"microservice-template/pkg/logger"
 )
@@ -42,6 +45,7 @@ type Module struct {
 	grpcClient  grpcclient.IClient
 	redis       goredis.UniversalClient // optional; nil when redis.enabled=false
 	healthCheck handlers.HealthChecker
+	reporter    reporter.ErrorReporter
 	api         *operations.MicroserviceTemplateAPIAPI
 	handler     http.Handler
 	auth        *auth.Auth
@@ -82,6 +86,12 @@ func NewModule(cfg *config.HTTPConfig, svc service.IService, grpcClient grpcclie
 // Must be called before Init.
 func (m *Module) SetHealthChecker(fn handlers.HealthChecker) {
 	m.healthCheck = fn
+}
+
+// SetErrorReporter sets the reporter for panics recovered by the Recovery
+// middleware (optional; nil = not reported). Must be called before Init.
+func (m *Module) SetErrorReporter(rep reporter.ErrorReporter) {
+	m.reporter = rep
 }
 
 // Name returns the module identifier.
@@ -197,6 +207,7 @@ func (m *Module) initAPI() error {
 
 	// Configure auth
 	api.JwtAuth = m.auth.CheckAuth
+	api.APIAuthorizer = reportingAuthorizer()
 
 	// Register handlers - pass grpcClient for external service access
 	api.UsersGetUserByEmailHandler = handlers.NewGetUserByEmail(m.service, m.grpcClient)
@@ -225,7 +236,7 @@ func (m *Module) initAPI() error {
 
 	// Build middleware chain
 	m.handler = alice.New(
-		middlewares.Recovery(),
+		middlewares.Recovery(m.reporter),
 		middlewares.Logger(),
 		middlewares.Cors(m.config.CORS),
 		rateLimiter.Middleware(HealthAliasPath, versionedHealth),
@@ -234,6 +245,18 @@ func (m *Module) initAPI() error {
 	m.api = api
 
 	return nil
+}
+
+// reportingAuthorizer authorizes every authenticated request (same as the
+// go-swagger default) and records the principal's ID (never email/name) in
+// the error reporting scope, so reported panics carry the user ID.
+func reportingAuthorizer() runtime.Authorizer {
+	return runtime.AuthorizerFunc(func(r *http.Request, principal interface{}) error {
+		if user, ok := principal.(*models.User); ok && user != nil {
+			reporter.SetUserID(r.Context(), user.UUID.String())
+		}
+		return nil
+	})
 }
 
 // initServer initializes the HTTP server.

@@ -6,7 +6,7 @@ This guide explains how to use the gRPC module in the microservice template.
 - The gRPC module is optional and enabled via `grpc.enabled`.
 - Module path: `internal/grpc/` (module pattern: Init → Start → Stop → HealthCheck).
 - Health: standard `grpc.health.v1` service is registered.
-- Middleware: logging + recovery (no Sentry).
+- Middleware: logging + recovery (recovered panics are reported to Sentry when `sentry.enabled=true`).
 - Protocol sources: the bundled example API in `api/proto/` and, optionally, a shared protocols repository added under `protocols/` via git subtree (see below).
 
 ## Configuration

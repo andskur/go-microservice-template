@@ -546,6 +546,7 @@ func TestModule_Name(t *testing.T) {
 Modules are initialized, started, and stopped in the order they are registered. Plan your registration order based on dependencies:
 
 0. **Health port** (`internal/health`, when enabled) - registered first so it starts first and stops last
+0b. **Sentry** (`internal/sentry`, when enabled) - registered right after the health port (`app.registerSentry`) so every later module can use its reporter; it stops after every module but the health port, flushing events reported during shutdown
 1. **Infrastructure** (database, cache, queue) - no dependencies
 2. **Business Logic** (repositories, services) - depend on infrastructure
 3. **Transport** (HTTP, gRPC) - depend on business logic
@@ -620,6 +621,23 @@ spec:
 - A `timeoutSeconds` of 2 is enough: module checks run concurrently with a 1s budget, and a check that hangs counts as failing (an exempt one still doesn't fail `/ready`).
 - Keep `HEALTH_SHUTDOWN_DELAY` at least one readiness `periodSeconds`, so the kubelet sees the 503.
 - The WebSocket module defaults to 8082, so it doesn't clash with the health port.
+
+## Error Reporting
+
+Modules and transports that want to report errors depend on `reporter.ErrorReporter` (`internal/reporter`), never on the Sentry SDK:
+
+```go
+type ErrorReporter interface {
+    CaptureException(ctx context.Context, err error)
+    Recover(ctx context.Context, recovered any)
+}
+```
+
+- Accept it as an optional dependency (constructor or `SetErrorReporter` before `Init`) and wrap it with `reporter.OrNop(rep)` so a nil reporter (Sentry disabled) needs no checks.
+- Per-request data: `reporter.WithScope(ctx)` creates a mutable scope (the HTTP/gRPC recovery handlers do this); inner layers add `reporter.SetTag(ctx, k, v)` / `reporter.SetUserID(ctx, id)`. Send only opaque IDs, never emails, names, tokens or request bodies.
+- The Sentry module's `HealthCheck` only checks that its client is initialized and never calls the Sentry API, so a Sentry outage never fails `/ready`.
+- Return errors as usual: the module manager already reports runtime failures (`module.Failer`), `Start`/`Stop` errors, and `App.Init` reports initialization errors.
+- Tests: use `reportertest.Recorder` to assert what was reported.
 
 ## Example: Database Module
 

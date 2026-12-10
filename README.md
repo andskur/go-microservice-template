@@ -94,6 +94,7 @@ The template includes configuration placeholders for common modules:
 | Redis | Redis client (go-redis v9) injected into service and HTTP | `redis` | ✅ Implemented (enabled when `redis.enabled` is true) |
 | NATS JetStream | Jobs and events: streams, retrying publisher, durable pull-consumer workers | `nats` | ✅ Implemented (enabled when `nats.enabled` is true) |
 | Health port | Plaintext liveness/readiness probes for Kubernetes | `health` | ✅ Implemented (enabled when `health.enabled` is true) |
+| Sentry | Error reporting (panics, module failures) | `sentry` | ✅ Implemented (enabled when `sentry.enabled` is true) |
 
 ### Enabling Modules
 
@@ -599,6 +600,31 @@ readinessProbe:
 ```
 
 See [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) for how module health checks feed the probes.
+
+### Sentry Error Reporting
+
+Optional, off by default. When enabled, the Sentry module ([getsentry/sentry-go](https://github.com/getsentry/sentry-go)) reports:
+
+- panics recovered by the HTTP `Recovery` middleware and the gRPC recovery interceptor (tagged with `transport`, `http.method`/`http.path` or `grpc.method`);
+- module failures: runtime failures of servers (`module.Failer`), `Start`/`Stop` errors and initialization errors.
+
+| Key | Env var | Default | Description |
+|-----|---------|---------|-------------|
+| `sentry.enabled` | `SENTRY_ENABLED` | `false` | Enable the module |
+| `sentry.dsn` | `SENTRY_DSN` | `""` | Project DSN (required when enabled) |
+| `sentry.environment` | `SENTRY_ENVIRONMENT` | `""` | Environment; empty = the top-level `env` (`prod` by default) |
+| `sentry.sample_rate` | `SENTRY_SAMPLE_RATE` | `1.0` | Error event sample rate, `(0, 1]` |
+| `sentry.traces_sample_rate` | `SENTRY_TRACES_SAMPLE_RATE` | `0` | Transaction sample rate; keep `0` (errors only; tracing belongs to OpenTelemetry) |
+
+```bash
+SENTRY_ENABLED=true SENTRY_DSN=https://<key>@<org>.ingest.sentry.io/<project> HTTP_ENABLED=true make run
+```
+
+- **Release**: the version tag from `pkg/version` (ldflags, e.g. `v1.4.0`), i.e. the same `vX.Y.Z` the release workflow uses for the git tag and the image tag; builds without a tag report the commit SHA (or `v0.0.0` when built without `make`).
+- **Privacy**: the SDK's automatic data collection is disabled (`SendDefaultPII` off; no cookies, headers, bodies or query strings), and a `BeforeSend` hook strips them again and reduces the user to its ID. The only user context sent is the authenticated user's ID (HTTP).
+- **Shutdown**: the module is registered right after the health port, so it is stopped after every other module (only the health port stops later) and flushes buffered events within the shutdown timeout.
+- **Readiness**: its `HealthCheck` only checks that the client is initialized and never calls Sentry, so a Sentry outage never fails `/ready`.
+- Components depend on the small `reporter.ErrorReporter` interface (`internal/reporter`), not on Sentry; when Sentry is disabled a no-op reporter is used.
 
 ### Adding Custom Modules
 

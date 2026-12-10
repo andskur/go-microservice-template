@@ -91,6 +91,7 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Redis | Cliente Redis (go-redis v9) inyectado en servicio y HTTP | `redis` | ✅ Implementado (habilitado cuando `redis.enabled` es true) |
 | NATS JetStream | Trabajos y eventos: streams, publicador con reintentos, workers con consumidores pull durables | `nats` | ✅ Implementado (habilitado cuando `nats.enabled` es true) |
 | Puerto de salud | Sondas liveness/readiness en texto plano para Kubernetes | `health` | ✅ Implementado (habilitado cuando `health.enabled` es true) |
+| Sentry | Reporte de errores (panics, fallos de módulos) | `sentry` | ✅ Implementado (habilitado cuando `sentry.enabled` es true) |
 
 ### Habilitar módulos
 
@@ -474,6 +475,10 @@ Los timeouts del servidor son cortos: 2s para leer, 5s para escribir y 1s para l
 > El módulo WebSocket usa el puerto 8082 por defecto, así que no choca con el puerto de salud.
 
 Ver [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) para un ejemplo de sondas.
+
+### Reporte de errores con Sentry
+
+Opcional y deshabilitado por defecto (`sentry.enabled` / `SENTRY_ENABLED`). Reporta los panics recuperados por el middleware HTTP `Recovery` y el interceptor gRPC de recuperación, y los fallos de módulos (errores en tiempo de ejecución, `Start`/`Stop` e inicialización). Claves: `sentry.dsn` (`SENTRY_DSN`, obligatorio si está habilitado), `sentry.environment` (`SENTRY_ENVIRONMENT`; vacío = `env`), `sentry.sample_rate` (`SENTRY_SAMPLE_RATE`, `1.0`) y `sentry.traces_sample_rate` (`SENTRY_TRACES_SAMPLE_RATE`, `0`: solo errores, el tracing corresponde a OpenTelemetry). El release es el tag de versión de `pkg/version` (`vX.Y.Z`, el mismo tag de la imagen del workflow de release). No se envían datos personales: cookies, cabeceras, cuerpos y query strings se descartan y del usuario solo se envía su ID. El módulo se registra justo después del puerto de salud, por lo que se detiene después de todos los demás módulos (solo el puerto de salud se detiene más tarde) y vacía (flush) los eventos pendientes. Su `HealthCheck` solo comprueba que el cliente está inicializado y nunca llama a Sentry, así que una caída de Sentry no hace fallar `/ready`.
 
 ### Agregar módulos personalizados
 

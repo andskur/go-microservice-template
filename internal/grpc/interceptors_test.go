@@ -53,7 +53,7 @@ func TestLoggingInterceptor_Error(t *testing.T) {
 func TestRecoveryInterceptor_NoPanic(t *testing.T) {
 	t.Parallel()
 
-	interceptor := recoveryInterceptor()
+	interceptor := recoveryInterceptor(nil)
 
 	handler := func(_ context.Context, _ interface{}) (interface{}, error) {
 		return "ok", nil
@@ -71,7 +71,7 @@ func TestRecoveryInterceptor_NoPanic(t *testing.T) {
 func TestRecoveryInterceptor_Panic(t *testing.T) {
 	t.Parallel()
 
-	interceptor := recoveryInterceptor()
+	interceptor := recoveryInterceptor(nil)
 
 	handler := func(_ context.Context, _ interface{}) (interface{}, error) {
 		panic("boom")
