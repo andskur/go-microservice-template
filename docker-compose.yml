@@ -1,6 +1,8 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    # PostgreSQL 16 with the pgvector extension (same major version as before, so existing
+    # data directories keep working). Only the optional pgvector example migration uses it.
+    image: pgvector/pgvector:0.8.1-pg16
     restart: unless-stopped
     ports:
       - "5432:5432"

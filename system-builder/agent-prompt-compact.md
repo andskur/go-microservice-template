@@ -71,7 +71,7 @@ For each task: present → **request confirmation** → execute → show results
 - **Avoid concrete casts**: Keep dependencies as interfaces (e.g., grpcclient.IClient) to allow mocks; don’t cast to concrete modules in handlers.
 - **Swagger security**: If global jwt security is present, requests need Authorization. If you remove security to make endpoints public, regenerate code; handler signatures may drop `principal`, update handlers/tests accordingly, and delete stale `configure_api_*` before regen.
 - **Service registration & env**: Ensure gRPC service names match proto (case-sensitive) and set GRPC_ENABLED/HTTP_ENABLED/DATABASE_ENABLED/GRPC_CLIENT_ENABLED in compose.
-- **Postgres robustness**: Consider pg.Options MaxRetries (e.g., 5) and `pg:",use_zero"` on zero-able fields.
+- **Postgres robustness**: Tune the `database/sql` pool settings and avoid Bun `nullzero` on fields whose zero value is meaningful.
 - **Protocol/go_package alignment**: Set proto go_package to match module path to avoid go mod tidy issues; align gateway/backend contracts (no drift).
 - **Type conversions**:
   - UUID: `uuid.FromBytes(pb.Uuid)` / `u.Bytes()`

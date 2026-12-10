@@ -4,11 +4,16 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 	"time"
 
-	"github.com/go-pg/pg/v10"
+	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
+	"github.com/uptrace/bun/driver/pgdriver"
 
 	"microservice-template/config"
 	"microservice-template/pkg/logger"
@@ -18,7 +23,7 @@ import (
 // It manages database connection lifecycle and provides repository instances.
 type Module struct {
 	config *config.DatabaseConfig
-	db     *pg.DB
+	db     *bun.DB
 	repo   IRepository
 }
 
@@ -35,29 +40,42 @@ func (m *Module) Name() string {
 }
 
 // Init initializes the repository module and establishes database connection.
-func (m *Module) Init(_ context.Context) error {
+func (m *Module) Init(ctx context.Context) error {
 	logger.Log().Infof("initializing %s module with driver: %s on %s:%d (database %s, sslmode %s)",
 		m.Name(), m.config.Driver, m.config.Host, m.config.Port, m.config.Name, m.config.SSLMode)
 
-	opts, err := pgOptions(m.config)
+	if m.db != nil {
+		return nil // already initialized
+	}
+
+	opts, err := driverOptions(m.config)
 	if err != nil {
 		return fmt.Errorf("database options: %w", err)
 	}
-	db := pg.Connect(opts)
+
+	sqldb := sql.OpenDB(pgdriver.NewConnector(opts...))
+	applyPoolSettings(sqldb, m.config)
+
+	// Unknown columns are ignored on scan, so adding a column before deploying
+	// the matching struct field does not break reads.
+	db := bun.NewDB(sqldb, pgdialect.New(), bun.WithDiscardUnknownColumns())
+
+	if err := pingDB(ctx, db); err != nil {
+		_ = db.Close() // the connection error is the one worth returning.
+		return fmt.Errorf("failed to connect to database: %w", err)
+	}
 
 	m.db = db
 	m.repo = NewPostgresRepository(db)
-
-	if err := m.HealthCheck(context.Background()); err != nil {
-		return fmt.Errorf("failed to connect to database: %w", err)
-	}
 
 	logger.Log().Infof("%s module initialized successfully", m.Name())
 	return nil
 }
 
-// pgOptions converts the database config into go-pg connection options.
-func pgOptions(cfg *config.DatabaseConfig) (*pg.Options, error) {
+// driverOptions converts the database config into Bun pgdriver connector options.
+// TLS is always set explicitly because pgdriver otherwise defaults to TLS without
+// certificate verification.
+func driverOptions(cfg *config.DatabaseConfig) ([]pgdriver.Option, error) {
 	tlsConfig, err := tlsConfigForSSLMode(cfg.SSLMode, cfg.Host)
 	if err != nil {
 		return nil, err
@@ -66,17 +84,25 @@ func pgOptions(cfg *config.DatabaseConfig) (*pg.Options, error) {
 	if cfg.ConnMaxLifetime < 0 {
 		return nil, fmt.Errorf("conn_max_lifetime must be >= 0 seconds, got %d", cfg.ConnMaxLifetime)
 	}
+	// pgdriver panics on empty values, so validate them here and return errors instead.
+	if cfg.Host == "" || cfg.User == "" || cfg.Name == "" {
+		return nil, errors.New("database host, user and name are required")
+	}
 
-	return &pg.Options{
-		Addr:         fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
-		User:         cfg.User,
-		Password:     cfg.Password,
-		Database:     cfg.Name,
-		TLSConfig:    tlsConfig,
-		PoolSize:     cfg.MaxOpenConns,
-		MinIdleConns: cfg.MaxIdleConns,
-		MaxConnAge:   time.Duration(cfg.ConnMaxLifetime) * time.Second, // 0 = connections are not recycled
+	return []pgdriver.Option{
+		pgdriver.WithAddr(net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))),
+		pgdriver.WithUser(cfg.User),
+		pgdriver.WithPassword(cfg.Password),
+		pgdriver.WithDatabase(cfg.Name),
+		pgdriver.WithTLSConfig(tlsConfig),
 	}, nil
+}
+
+// applyPoolSettings configures the database/sql connection pool.
+func applyPoolSettings(db *sql.DB, cfg *config.DatabaseConfig) {
+	db.SetMaxOpenConns(cfg.MaxOpenConns)
+	db.SetMaxIdleConns(cfg.MaxIdleConns)
+	db.SetConnMaxLifetime(time.Duration(cfg.ConnMaxLifetime) * time.Second) // 0 = connections are not recycled
 }
 
 // tlsConfigForSSLMode maps libpq-style sslmode values to a TLS configuration.
@@ -85,7 +111,7 @@ func pgOptions(cfg *config.DatabaseConfig) (*pg.Options, error) {
 func tlsConfigForSSLMode(mode, host string) (*tls.Config, error) {
 	switch mode {
 	case "", "disable":
-		return nil, nil //nolint:nilnil // nil TLS config disables TLS in go-pg.
+		return nil, nil //nolint:nilnil // nil TLS config disables TLS in pgdriver.
 	case "require":
 		return &tls.Config{
 			MinVersion:         tls.VersionTLS12,
@@ -131,7 +157,9 @@ func (m *Module) Stop(_ context.Context) error {
 	logger.Log().Infof("stopping %s module", m.Name())
 
 	if m.db != nil {
-		if err := m.db.Close(); err != nil {
+		err := m.db.Close()
+		m.db = nil
+		if err != nil {
 			return fmt.Errorf("close database connection: %w", err)
 		}
 		logger.Log().Info("database connection closed")
@@ -146,10 +174,14 @@ func (m *Module) HealthCheck(ctx context.Context) error {
 		return fmt.Errorf("database not initialized")
 	}
 
-	if _, err := m.db.WithContext(ctx).Exec("SELECT 1"); err != nil {
+	return pingDB(ctx, m.db)
+}
+
+// pingDB runs SELECT 1 to verify the database is reachable.
+func pingDB(ctx context.Context, db bun.IDB) error {
+	if _, err := db.ExecContext(ctx, "SELECT 1"); err != nil {
 		return fmt.Errorf("database health check failed: %w", err)
 	}
-
 	return nil
 }
 

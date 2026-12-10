@@ -116,7 +116,9 @@ Consulta `config/scheme.go` para las definiciones de la estructura de configurac
 
 ### Configuración de la base de datos
 
-El módulo de repositorio requiere PostgreSQL cuando está habilitado.
+El módulo de repositorio requiere PostgreSQL cuando está habilitado. Usa [Bun](https://bun.uptrace.dev)
+(`github.com/uptrace/bun`) con su driver nativo `pgdriver` y `pgdialect`; la configuración del pool
+(`max_open_conns`, `max_idle_conns`, `conn_max_lifetime`) se aplica al pool de `database/sql`.
 
 **Inicio rápido con Docker:**
 ```bash
@@ -125,8 +127,11 @@ docker run --name postgres-dev \
   -e POSTGRES_PASSWORD=dev \
   -e POSTGRES_DB=microservice_template_dev \
   -p 5432:5432 \
-  -d postgres:16-alpine
+  -d pgvector/pgvector:0.8.1-pg16
 ```
+
+Sirve cualquier PostgreSQL 13+; la imagen con pgvector solo hace falta para el ejemplo opcional de pgvector
+(migración `000004`, `models.Document`). Sin la extensión `vector`, esa migración no hace nada.
 
 **Instalar herramienta de migración (una vez):**
 ```bash
@@ -166,6 +171,12 @@ make compose-restart
 ```
 
 Para implementaciones en producción, ejecuta las migraciones antes de iniciar la aplicación o usa un trabajo de migración separado en tu pipeline de despliegue.
+
+**Tests de integración del repositorio**: solo se ejecutan si `TEST_DATABASE_URL` apunta a una base migrada:
+```bash
+TEST_DATABASE_URL="postgres://dev:dev@localhost:5432/microservice_template_dev?sslmode=disable" \
+  go test -race -run Integration ./internal/repository
+```
 
 ### Configuración de la API REST HTTP
 
@@ -363,10 +374,12 @@ Consulta [Guía de Desarrollo de Módulos](./docs/MODULE_DEVELOPMENT.md) para cr
 - **Apagado graceful**: Limpieza automática en orden inverso de registro
 
 ## Modelos y Enumeraciones
-- Ubicación: `internal/models` con etiquetas/ganchos go-pg para integración con base de datos.
+- Ubicación: `internal/models` con etiquetas Bun (`bun:"columna"`) y ganchos para integración con base de datos.
 - Validación: implementa `Validate() error` y devuelve `*models.ValidationError` (`Field`, `Message`) para errores estructurados.
 - Enums: ints tipados con `String()` y `UserStatusFromString()` insensible a mayúsculas/minúsculas; agrega conversiones proto/JWT más tarde si es necesario.
-- Ganchos: `BeforeInsert`/`BeforeUpdate` convierten enums a strings y aseguran UUID/timestamps; `AfterSelect` convierte strings de vuelta a enums.
+- Ganchos: `BeforeAppendModel` (Bun) genera claves UUIDv7 y timestamps en INSERT, actualiza `UpdatedAt` en UPDATE y guarda enums como strings; `AfterScanRow` convierte strings de vuelta a enums.
+- Los timestamps son columnas `timestamptz` (migración `000003`); una lectura sin resultados devuelve `sql.ErrNoRows` envuelto.
+- pgvector: `models.Document` muestra una columna `embedding vector(3)` con `github.com/pgvector/pgvector-go` (ejemplo opcional).
 
 ### Ejemplo: Modelo Usuario
 ```go

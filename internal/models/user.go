@@ -7,22 +7,29 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid"
+	"github.com/uptrace/bun"
 )
 
 // User represents a user in the system.
 //
 //nolint:govet // field alignment kept for readability and conventional ordering
 type User struct {
-	tableName struct{} `pg:"users,discard_unknown_columns"` //nolint:unused // go-pg table marker
+	bun.BaseModel `bun:"table:users,alias:u"`
 
-	UUID      uuid.UUID  `pg:"uuid,pk,type:uuid"`
-	Status    UserStatus `pg:"-"`
-	StatusSQL string     `pg:"status,use_zero"`
-	Email     string     `pg:"email,unique,notnull"`
-	Name      string     `pg:"name,notnull"`
-	CreatedAt time.Time  `pg:"created_at,notnull,default:now()"`
-	UpdatedAt time.Time  `pg:"updated_at,notnull,default:now()"`
+	UUID      uuid.UUID  `bun:"uuid,pk,type:uuid"`
+	Status    UserStatus `bun:"-"`
+	StatusSQL string     `bun:"status,notnull"`
+	Email     string     `bun:"email,notnull,unique"`
+	Name      string     `bun:"name,notnull"`
+	CreatedAt time.Time  `bun:"created_at,notnull,nullzero,default:current_timestamp"`
+	UpdatedAt time.Time  `bun:"updated_at,notnull,nullzero,default:current_timestamp"`
 }
+
+// Compile-time checks that User implements the Bun hooks it relies on.
+var (
+	_ bun.BeforeAppendModelHook = (*User)(nil)
+	_ bun.AfterScanRowHook      = (*User)(nil)
+)
 
 // emailRegex is a basic email validation pattern.
 var emailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$`)
@@ -56,50 +63,70 @@ func (u *User) Validate() error {
 	return nil
 }
 
-// BeforeInsert prepares the user before insertion into the database.
-// It generates a UUID if missing and converts the Status enum to its string form.
-func (u *User) BeforeInsert(ctx context.Context) (context.Context, error) {
-	if u.UUID == uuid.Nil {
-		newUUID, err := uuid.NewV4()
-		if err != nil {
-			return ctx, fmt.Errorf("generate UUID: %w", err)
-		}
-		u.UUID = newUUID
+// BeforeAppendModel is a Bun hook called before the model is rendered into a query.
+// On INSERT it generates a UUIDv7 key when missing, sets timestamps and stores the
+// status enum as a string; on UPDATE it refreshes the status string and UpdatedAt.
+// Other query types are left untouched.
+func (u *User) BeforeAppendModel(_ context.Context, query bun.Query) error {
+	switch query.(type) {
+	case *bun.InsertQuery:
+		return u.prepareInsert(time.Now().UTC())
+	case *bun.UpdateQuery:
+		return u.prepareUpdate(time.Now().UTC())
+	default:
+		return nil
 	}
-
-	status := u.Status.String()
-	if status == "" {
-		return ctx, fmt.Errorf("invalid status value: %d", u.Status)
-	}
-
-	u.StatusSQL = status
-
-	return ctx, nil
 }
 
-// BeforeUpdate prepares the user before update in the database.
-// It converts the Status enum to its string form and updates the timestamp.
-func (u *User) BeforeUpdate(ctx context.Context) (context.Context, error) {
-	status := u.Status.String()
-	if status == "" {
-		return ctx, fmt.Errorf("invalid status value: %d", u.Status)
-	}
-
-	u.StatusSQL = status
-	u.UpdatedAt = time.Now()
-
-	return ctx, nil
-}
-
-// AfterSelect processes the user after retrieval from the database.
+// AfterScanRow is a Bun hook called after a row is scanned into the model.
 // It converts the StatusSQL string back to the Status enum.
-func (u *User) AfterSelect(_ context.Context) error {
+func (u *User) AfterScanRow(_ context.Context) error {
 	status, err := UserStatusFromString(u.StatusSQL)
 	if err != nil {
 		return fmt.Errorf("parse user status: %w", err)
 	}
 
 	u.Status = status
+
+	return nil
+}
+
+// prepareInsert fills database-managed fields before an INSERT.
+func (u *User) prepareInsert(now time.Time) error {
+	if u.UUID == uuid.Nil {
+		// UUIDv7 keys are time-ordered, which keeps primary key index inserts local.
+		newUUID, err := uuid.NewV7()
+		if err != nil {
+			return fmt.Errorf("generate UUID: %w", err)
+		}
+		u.UUID = newUUID
+	}
+
+	if u.CreatedAt.IsZero() {
+		u.CreatedAt = now
+	}
+	if u.UpdatedAt.IsZero() {
+		u.UpdatedAt = u.CreatedAt
+	}
+
+	return u.syncStatusSQL()
+}
+
+// prepareUpdate refreshes database-managed fields before an UPDATE.
+// The updated_at trigger sets the column as well; this keeps the struct in sync.
+func (u *User) prepareUpdate(now time.Time) error {
+	u.UpdatedAt = now
+	return u.syncStatusSQL()
+}
+
+// syncStatusSQL stores the Status enum in its database string form.
+func (u *User) syncStatusSQL() error {
+	status := u.Status.String()
+	if status == "" {
+		return fmt.Errorf("invalid status value: %d", u.Status)
+	}
+
+	u.StatusSQL = status
 
 	return nil
 }

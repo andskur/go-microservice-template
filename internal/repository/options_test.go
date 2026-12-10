@@ -1,14 +1,16 @@
 package repository
 
 import (
+	"database/sql"
 	"testing"
-	"time"
+
+	"github.com/uptrace/bun/driver/pgdriver"
 
 	"microservice-template/config"
 )
 
-func TestPgOptions_AppliesSSLModeAndConnMaxLifetime(t *testing.T) {
-	base := config.DatabaseConfig{Host: "db.internal", Port: 5432, ConnMaxLifetime: 300}
+func TestDriverOptions_AppliesSSLMode(t *testing.T) {
+	base := config.DatabaseConfig{Host: "db.internal", Port: 5432, User: "dev", Name: "app", ConnMaxLifetime: 300}
 
 	tests := []struct {
 		mode       string
@@ -29,7 +31,7 @@ func TestPgOptions_AppliesSSLModeAndConnMaxLifetime(t *testing.T) {
 			cfg := base
 			cfg.SSLMode = tt.mode
 
-			opts, err := pgOptions(&cfg)
+			driverOpts, err := driverOptions(&cfg)
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("expected error for ssl_mode %q", tt.mode)
@@ -38,6 +40,10 @@ func TestPgOptions_AppliesSSLModeAndConnMaxLifetime(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
+			}
+			opts := pgdriver.NewConnector(driverOpts...).Config()
+			if opts.Addr != "db.internal:5432" || opts.User != "dev" || opts.Database != "app" {
+				t.Fatalf("unexpected connection settings: addr=%s user=%s db=%s", opts.Addr, opts.User, opts.Database)
 			}
 			if got := opts.TLSConfig != nil; got != tt.wantTLS {
 				t.Fatalf("TLS enabled = %v, want %v", got, tt.wantTLS)
@@ -48,15 +54,42 @@ func TestPgOptions_AppliesSSLModeAndConnMaxLifetime(t *testing.T) {
 			if tt.mode == "verify-ca" && opts.TLSConfig.VerifyConnection == nil {
 				t.Fatalf("verify-ca must verify the certificate chain")
 			}
-			if opts.MaxConnAge != 300*time.Second {
-				t.Fatalf("MaxConnAge = %v, want 5m", opts.MaxConnAge)
+		})
+	}
+}
+
+func TestDriverOptions_RejectsInvalidConfig(t *testing.T) {
+	valid := config.DatabaseConfig{Host: "localhost", Port: 5432, User: "dev", Name: "app"}
+
+	tests := []struct {
+		mutate func(*config.DatabaseConfig)
+		name   string
+	}{
+		{name: "negative lifetime", mutate: func(c *config.DatabaseConfig) { c.ConnMaxLifetime = -1 }},
+		{name: "empty host", mutate: func(c *config.DatabaseConfig) { c.Host = "" }},
+		{name: "empty user", mutate: func(c *config.DatabaseConfig) { c.User = "" }},
+		{name: "empty name", mutate: func(c *config.DatabaseConfig) { c.Name = "" }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := valid
+			tt.mutate(&cfg)
+			if _, err := driverOptions(&cfg); err == nil {
+				t.Fatal("expected error")
 			}
 		})
 	}
 }
 
-func TestPgOptions_RejectsNegativeLifetime(t *testing.T) {
-	if _, err := pgOptions(&config.DatabaseConfig{ConnMaxLifetime: -1}); err == nil {
-		t.Fatal("expected error for negative conn_max_lifetime")
+func TestApplyPoolSettings(t *testing.T) {
+	// sql.OpenDB does not connect, so no database is needed.
+	db := sql.OpenDB(pgdriver.NewConnector())
+	t.Cleanup(func() { _ = db.Close() })
+
+	applyPoolSettings(db, &config.DatabaseConfig{MaxOpenConns: 7, MaxIdleConns: 3, ConnMaxLifetime: 300})
+
+	if got := db.Stats().MaxOpenConnections; got != 7 {
+		t.Fatalf("MaxOpenConnections = %d, want 7", got)
 	}
 }

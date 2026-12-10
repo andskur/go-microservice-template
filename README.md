@@ -123,7 +123,9 @@ See `config/scheme.go` for configuration structure definitions.
 
 ### Database Setup
 
-The repository module requires PostgreSQL when enabled.
+The repository module requires PostgreSQL when enabled. It uses [Bun](https://bun.uptrace.dev)
+(`github.com/uptrace/bun`) with Bun's native `pgdriver` and `pgdialect`; pool settings
+(`max_open_conns`, `max_idle_conns`, `conn_max_lifetime`) are applied to the underlying `database/sql` pool.
 
 **Quick start with Docker:**
 ```bash
@@ -132,8 +134,11 @@ docker run --name postgres-dev \
   -e POSTGRES_PASSWORD=dev \
   -e POSTGRES_DB=microservice_template_dev \
   -p 5432:5432 \
-  -d postgres:16-alpine
+  -d pgvector/pgvector:0.8.1-pg16
 ```
+
+Any PostgreSQL 13+ works; the pgvector image is only needed for the optional pgvector example
+(migration `000004`, `models.Document`). On a server without the `vector` extension that migration is a no-op.
 
 **Install migration tool (one-time):**
 ```bash
@@ -173,6 +178,13 @@ make compose-restart
 ```
 
 For production deployments, run migrations before starting the application or use a separate migration job in your deployment pipeline.
+
+**Repository integration tests** run only when `TEST_DATABASE_URL` points at a migrated database:
+```bash
+make compose-up   # or any migrated Postgres
+TEST_DATABASE_URL="postgres://dev:dev@localhost:5432/microservice_template_dev?sslmode=disable" \
+  go test -race -run Integration ./internal/repository
+```
 
 ### HTTP REST API Setup
 
@@ -368,10 +380,12 @@ See [Module Development Guide](./docs/MODULE_DEVELOPMENT.md) for creating custom
 - **Graceful shutdown**: Automatic cleanup in reverse registration order
 
 ## Models & Enums
-- Location: `internal/models` with go-pg struct tags/hooks for database integration.
+- Location: `internal/models` with Bun struct tags (`bun:"column"`) and hooks for database integration.
 - Validation: implement `Validate() error` and return `*models.ValidationError` (`Field`, `Message`) for structured errors.
 - Enums: typed ints with `String()` and case-insensitive `UserStatusFromString()`; add proto/JWT conversions later if needed.
-- Hooks: `BeforeInsert`/`BeforeUpdate` convert enums to strings and ensure UUID/timestamps; `AfterSelect` converts strings back to enums.
+- Hooks: `BeforeAppendModel` (Bun) generates UUIDv7 keys and timestamps on INSERT, refreshes `UpdatedAt` on UPDATE and stores enums as strings; `AfterScanRow` converts strings back to enums.
+- Timestamps are `timestamptz` columns (migration `000003`); not-found reads return a wrapped `sql.ErrNoRows`.
+- pgvector: `models.Document` shows an `embedding vector(3)` column via `github.com/pgvector/pgvector-go` (optional example).
 
 ### Example: User Model
 ```go

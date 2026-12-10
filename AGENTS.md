@@ -100,7 +100,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Keep modules focused and single-purpose; make Init() idempotent.
 - Use goroutines in Start() for background work; respect context timeout in Stop().
 - HealthCheck() must be fast (< 2s); log all lifecycle events.
-- Models live in `internal/models` and stay pure (no DB hooks/tags) when DB is not in use; when database is enabled with go-pg, models include go-pg struct tags and hooks for UUID/status/timestamps.
+- Models live in `internal/models` and stay pure (no DB hooks/tags) when DB is not in use; when database is enabled (Bun), models include Bun struct tags and hooks for UUID/status/timestamps.
 - See `docs/MODULE_DEVELOPMENT.md` for detailed guide.
 
 ### gRPC Module
@@ -332,20 +332,23 @@ websocket:
 - Access service layer via `h.service` for business logic in handlers.
 - See `docs/WEBSOCKET_GUIDE.md` for detailed patterns.
 
-### Repository Layer with go-pg
-- Repository module wraps `*pg.DB` connection and implements `IRepository` interface.
+### Repository Layer with Bun
+- Uses Bun (`github.com/uptrace/bun`) with the native `pgdriver` + `pgdialect`; go-pg is no longer used.
+- Repository module wraps `*bun.DB` (over `database/sql`) and implements `IRepository`; `PostgresRepository` holds a `bun.IDB` (DB or Tx).
 - Located in `internal/repository/`; registered only when `database.enabled=true`.
-- Models use go-pg struct tags (`pg:"column"`) and hooks (`BeforeInsert`, `BeforeUpdate`, `AfterSelect`) for UUID generation, status conversion, timestamps.
-- Status enums: use dual fields (`Status UserStatus pg:"-"` + `StatusSQL string pg:"status,use_zero"`); hooks convert between enum and string.
-- UUID generation: handled in `BeforeInsert` if UUID is nil; ensures every insert has a UUID.
-- Timestamps: DB defaults for `created_at`; DB trigger updates `updated_at` on row updates; Go hooks also set `updated_at` for defense in depth.
+- Models embed `bun.BaseModel` (`bun:"table:users,alias:u"`), use Bun tags (`bun:"column"`) and hooks: `BeforeAppendModel` (switch on `*bun.InsertQuery`/`*bun.UpdateQuery`) and `AfterScanRow`.
+- Status enums: dual fields (`Status UserStatus bun:"-"` + `StatusSQL string bun:"status,notnull"`); hooks convert between enum and string.
+- UUIDs: UUIDv7 (`uuid.NewV7()`, gofrs/uuid) generated in the insert hook when nil.
+- Timestamps: `timestamptz` columns; insert hook sets `created_at`/`updated_at` (UTC) when zero, update hook refreshes `updated_at`; DB trigger also updates `updated_at`.
 - Migrations: use `golang-migrate/migrate` via Makefile; migrations in `db/migrations/` dir; create with `make migrate-create NAME=<name>`; run with `make migrate-up`.
-- Connection config: `pg.Options` uses `database.host`, `database.port`, `database.user`, `database.password`, `database.name`, pooling via `max_open_conns` and `max_idle_conns`.
-- Health check: `SELECT 1` via `db.WithContext(ctx).Exec` in module `HealthCheck`.
-- Graceful shutdown: `db.Close()` in module `Stop`; guard nil before closing.
-- Query patterns: `db.Model(model).Column("table.*").Where(...).Select()` for reads; `.Returning("*").Insert()` for creates.
-- Error handling: wrap with context (`fmt.Errorf("action: %w", err)`); check `pg.ErrNoRows` for not-found.
-- UserGetter pattern: enum with `Get(query *orm.Query, model *Model)`; apply `WherePK()` or `Where()`.
+- Connection config: pgdriver options from `database.host`, `database.port`, `database.user`, `database.password`, `database.name`, `database.ssl_mode` (TLS always set explicitly); pool via `max_open_conns`, `max_idle_conns`, `conn_max_lifetime` on `*sql.DB`.
+- Health check: `SELECT 1` via `db.ExecContext(ctx, ...)` in module `HealthCheck` (also run during `Init`).
+- Graceful shutdown: `db.Close()` in module `Stop`; guard nil before closing; Stop is idempotent.
+- Query patterns: `db.NewSelect().Model(m).Where(...).Scan(ctx)` for reads; `db.NewInsert().Model(m).Returning("*").Exec(ctx)` for creates.
+- Error handling: wrap with context (`fmt.Errorf("action: %w", err)`); check `errors.Is(err, sql.ErrNoRows)` for not-found.
+- UserGetter pattern: enum with `Get(query *bun.SelectQuery, model *Model)`; apply `WherePK()` or `Where("?TableAlias.? = ?", bun.Ident(col), v)`.
+- pgvector: optional example `models.Document` (`pgvector.Vector`, `bun:"type:vector(3)"`) + migration `000004` that is a no-op without the `vector` extension; docker-compose uses `pgvector/pgvector:0.8.1-pg16`.
+- Tests: hooks/getter tests run without a DB (`query.String()` on an unconnected `bun.DB`); integration tests in `internal/repository/integration_test.go` run only with `TEST_DATABASE_URL` set to a migrated DB.
 
 ### Database Migrations
 - Migrations managed by `golang-migrate/migrate` CLI tool; install via `make migrate-install`.
