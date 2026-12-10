@@ -39,6 +39,7 @@ type Module struct {
 	config      *config.HTTPConfig
 	service     service.IService
 	grpcClient  grpcclient.IClient
+	grpcClients *grpcclient.Clients // named peers; nil-safe (empty set)
 	healthCheck handlers.HealthChecker
 	api         *operations.MicroserviceTemplateAPIAPI
 	handler     http.Handler
@@ -64,6 +65,12 @@ func NewModule(cfg *config.HTTPConfig, svc service.IService, grpcClient grpcclie
 // Must be called before Init.
 func (m *Module) SetHealthChecker(fn handlers.HealthChecker) {
 	m.healthCheck = fn
+}
+
+// SetGRPCClients sets the named gRPC client connections (grpc_clients.<name>)
+// available to handlers, e.g. m.grpcClients.Conn("billing"). Must be called before Init.
+func (m *Module) SetGRPCClients(clients *grpcclient.Clients) {
+	m.grpcClients = clients
 }
 
 // Name returns the module identifier.
@@ -181,6 +188,9 @@ func (m *Module) initAPI() error {
 	api.HealthGetHealthHandler = handlers.NewHealth(m.healthCheck)
 
 	// TODO: Add more handlers as you expand the API
+	// Handlers calling named peers get a connection from m.grpcClients, e.g.:
+	//   conn, err := m.grpcClients.Conn("billing")
+	//   api.BillingGetInvoiceHandler = handlers.NewGetInvoice(billingpb.NewBillingServiceClient(conn))
 	// api.UsersCreateUserHandler = handlers.NewCreateUser(m.service)
 	// api.UsersUpdateUserHandler = handlers.NewUpdateUser(m.service)
 	// api.UsersDeleteUserHandler = handlers.NewDeleteUser(m.service)

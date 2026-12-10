@@ -118,6 +118,24 @@ func TestInitializeConfig_BindsEnvAndFlags(t *testing.T) {
 	}
 }
 
+func TestInitializeConfig_NamedGRPCClientsFromEnvOnly(t *testing.T) {
+	resetViper(t)
+	t.Cleanup(func() { resetViper(t) })
+
+	t.Setenv(config.GRPCClientNamesEnv, "billing")
+	t.Setenv("GRPC_CLIENTS_BILLING_ADDRESS", "billing:9090")
+
+	cfg := &config.Scheme{}
+	if err := initializeConfig(newTestCmd(), cfg); err != nil {
+		t.Fatalf("initializeConfig returned error: %v", err)
+	}
+
+	billing := cfg.GRPCClients["billing"]
+	if billing == nil || billing.Address != "billing:9090" || !billing.Enabled || billing.Timeout != "30s" {
+		t.Fatalf("unexpected billing client config: %+v", billing)
+	}
+}
+
 func TestBindFlagsSetsDefaultsFromViper(t *testing.T) {
 	resetViper(t)
 	t.Cleanup(func() { resetViper(t) })

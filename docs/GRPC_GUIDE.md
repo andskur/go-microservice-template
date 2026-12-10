@@ -114,6 +114,37 @@ grpcurl -plaintext localhost:9090 grpc.health.v1.Health/Check
 3. Add conversion helpers in `internal/grpc/` for your types.
 4. Implement handlers using `service.IService` (or other deps) and register them in `registerHandlers()`.
 
+## Calling Other Services (gRPC clients)
+
+Outgoing connections are configured in one place, `grpcclient.Dial(cfg, extraOpts...)`
+(`internal/grpcclient/dial.go`): transport credentials, keep-alive and a unary interceptor that applies
+`timeout` to calls without a deadline. Use it for every peer.
+
+Named clients (`grpc_clients.<name>`) are one module each (`grpc-client-<name>`):
+
+```yaml
+grpc_clients:
+  billing:
+    address: billing:9090
+    timeout: 5s
+```
+
+Env-only: `GRPC_CLIENT_NAMES=billing` + `GRPC_CLIENTS_BILLING_ADDRESS=billing:9090` (names must be declared
+in the config file or in `GRPC_CLIENT_NAMES`, because viper cannot discover map keys from env vars).
+
+Handlers get connections from the injected `*grpcclient.Clients` and build generated stubs on them:
+
+```go
+conn, err := m.clients.Conn("billing") // ErrUnknownClient / ErrClientNotReady
+if err != nil {
+    return fmt.Errorf("billing client: %w", err)
+}
+billing := billingpb.NewBillingServiceClient(conn)
+```
+
+The older single `grpc_client` (userservice example with domain conversions, `IClient`) still works and
+uses the same dialer. See README for all keys and the migration note.
+
 ## Production Notes
 - Keep health checks fast (<2s).
 - Adjust keep-alives and message sizes via config if needed.

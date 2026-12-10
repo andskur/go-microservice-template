@@ -57,6 +57,18 @@ func New(address string, timeout time.Duration, kacp keepalive.ClientParameters)
 	return c, nil
 }
 
+// NewFromConn creates a user service client on an existing connection (e.g.
+// one built by the application's shared dialer, with TLS and interceptors).
+// Close closes conn.
+func NewFromConn(conn *grpc.ClientConn, timeout time.Duration) IUserServiceClient {
+	return &Client{
+		client:  proto.NewUserServiceClient(conn),
+		conn:    conn,
+		addr:    conn.Target(),
+		timeout: timeout,
+	}
+}
+
 // initConn initializes the gRPC connection.
 func (c *Client) initConn(kacp keepalive.ClientParameters) error {
 	conn, err := grpc.NewClient(

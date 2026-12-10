@@ -253,6 +253,17 @@ make run
 - `grpc_client.keep_alive.timeout` - Timeout keep-alive (predeterminado: "1s")
 - `grpc_client.keep_alive.permit_without_stream` - Enviar pings sin streams (predeterminado: true)
 
+**Clientes gRPC con nombre (`grpc_clients`):**
+
+Un servicio que llama a varios pares declara una entrada por par en `grpc_clients.<nombre>` (`address`
+obligatorio, `enabled` (true al declararse), `timeout`, `keep_alive.*`). Cada entrada es su propio módulo
+(`grpc-client-<nombre>`) con su propio ciclo de vida y chequeo de salud. No hay ninguno por defecto.
+Variables de entorno: `GRPC_CLIENTS_<NOMBRE>_<CLAVE>` (p. ej. `GRPC_CLIENTS_BILLING_ADDRESS`); sin archivo
+de configuración, declara los nombres en `GRPC_CLIENT_NAMES=billing,inventory`. El código obtiene las
+conexiones con `clients.Conn("billing")` (conjunto `grpcclient.Clients` inyectado en los módulos HTTP y gRPC);
+todas se crean con el marcador compartido `grpcclient.Dial`. El `grpc_client` único sigue funcionando igual;
+para migrar, mueve su configuración a `grpc_clients.<nombre>`.
+
 **Patrones de integración de manejadores:**
 
 La plantilla demuestra la obtención desde el servicio externo únicamente. Los patrones alternativos están documentados en el código del manejador:

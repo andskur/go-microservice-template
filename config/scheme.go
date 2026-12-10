@@ -103,6 +103,10 @@ type Scheme struct {
 	// GRPCClient configuration for gRPC client module (optional; nil if disabled).
 	GRPCClient *GRPCClientConfig `mapstructure:"grpc_client"`
 
+	// GRPCClients configures named gRPC client connections (grpc_clients.<name>.*).
+	// Empty by default; see RegisterGRPCClientDefaults for env-only setup.
+	GRPCClients map[string]*GRPCClientConfig `mapstructure:"grpc_clients"`
+
 	// HTTP configuration for HTTP module (optional; nil if disabled).
 	HTTP *HTTPConfig `mapstructure:"http"`
 

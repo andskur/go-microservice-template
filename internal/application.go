@@ -29,6 +29,9 @@ type App struct {
 	// Services (exposed to transports like HTTP/gRPC)
 	// Will be nil if dependent modules (e.g., repository) are not enabled.
 	svc service.IService
+
+	// grpcClients holds the named gRPC client connections (grpc_clients.<name>).
+	grpcClients *grpcclientmod.Clients
 }
 
 // NewApplication creates a new App instance.
@@ -83,6 +86,11 @@ func (app *App) registerModules() error {
 		app.modules.Register(grpcClientModule)
 	}
 
+	// 2b. Infrastructure: named gRPC clients (grpc_clients.<name>, optional)
+	if err := app.registerGRPCClients(); err != nil {
+		return err
+	}
+
 	// 3. Business logic: Service module is always registered; repository may be nil
 	logger.Log().Info("registering service module")
 
@@ -125,6 +133,7 @@ func (app *App) registerModules() error {
 		// Pass grpcClient to HTTP module (can be nil)
 		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, grpcClientModule)
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
+		httpModule.SetGRPCClients(app.grpcClients)
 		app.modules.Register(httpModule)
 
 		// Initialize HTTP module
@@ -138,6 +147,7 @@ func (app *App) registerModules() error {
 		logger.Log().Info("grpc enabled, registering grpc module")
 
 		grpcModule := grpcmod.NewModule(app.config.GRPC, app.svc)
+		grpcModule.SetGRPCClients(app.grpcClients)
 		app.modules.Register(grpcModule)
 
 		// Initialize gRPC module
@@ -160,6 +170,23 @@ func (app *App) registerModules() error {
 	}
 
 	logger.Log().Infof("registered and initialized %d modules", app.modules.Count())
+	return nil
+}
+
+// registerGRPCClients registers and initializes one module per enabled named
+// gRPC client and exposes their connections as app.grpcClients.
+func (app *App) registerGRPCClients() error {
+	modules := grpcclientmod.NewNamedModules(app.config.GRPCClients)
+	for _, mod := range modules {
+		logger.Log().Infof("grpc client %q enabled, registering %s module", mod.ClientName(), mod.Name())
+		app.modules.Register(mod)
+
+		if err := mod.Init(context.Background()); err != nil {
+			return fmt.Errorf("init %s module: %w", mod.Name(), err)
+		}
+	}
+
+	app.grpcClients = grpcclientmod.NewClients(modules...)
 	return nil
 }
 
@@ -219,6 +246,11 @@ func (app *App) Modules() *module.Manager {
 // Service is always registered; methods may fail if dependencies are unavailable.
 func (app *App) Service() service.IService {
 	return app.svc
+}
+
+// GRPCClients returns the named gRPC client connections (empty when none are configured).
+func (app *App) GRPCClients() *grpcclientmod.Clients {
+	return app.grpcClients
 }
 
 // CreateAddr creates an address string from host and port.

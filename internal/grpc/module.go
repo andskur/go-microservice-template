@@ -7,6 +7,7 @@ import (
 	proto "microservice-template/api/proto/userservice"
 	"microservice-template/config"
 	"microservice-template/internal/grpc/handlers"
+	"microservice-template/internal/grpcclient"
 	"microservice-template/internal/service"
 	"microservice-template/pkg/logger"
 )
@@ -17,6 +18,7 @@ type Module struct {
 	service service.IService
 	server  *Server
 	failed  chan error
+	clients *grpcclient.Clients // named peers; nil-safe (empty set)
 }
 
 // NewModule creates a new gRPC module instance.
@@ -25,6 +27,12 @@ func NewModule(cfg *config.GRPCConfig, svc service.IService) *Module {
 		config:  cfg,
 		service: svc,
 	}
+}
+
+// SetGRPCClients sets the named gRPC client connections (grpc_clients.<name>)
+// available to handlers, e.g. m.clients.Conn("billing"). Must be called before Init.
+func (m *Module) SetGRPCClients(clients *grpcclient.Clients) {
+	m.clients = clients
 }
 
 // Name returns the module identifier.
@@ -121,6 +129,10 @@ func (m *Module) registerHandlers() error {
 	// logger.Log().Logger accesses the embedded *logrus.Logger
 	userServiceHandler := handlers.NewUserServiceHandler(m.service, logger.Log().Logger)
 	proto.RegisterUserServiceServer(m.server.Server(), userServiceHandler)
+
+	// Handlers that call other services get named connections from m.clients, e.g.:
+	//   conn, err := m.clients.Conn("billing")
+	//   handler := handlers.NewOrderHandler(m.service, billingpb.NewBillingServiceClient(conn))
 
 	logger.Log().Info("grpc handlers registered successfully")
 	return nil

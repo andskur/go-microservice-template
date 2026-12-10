@@ -1,6 +1,7 @@
 package internal
 
 import (
+	"context"
 	"testing"
 
 	"microservice-template/config"
@@ -141,5 +142,51 @@ func TestCreateAddr(t *testing.T) {
 				t.Fatalf("CreateAddr(%s, %d) = %s, want %s", tt.host, tt.port, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestApp_RegistersNamedGRPCClients(t *testing.T) {
+	app, err := NewApplication()
+	if err != nil {
+		t.Fatalf("NewApplication failed: %v", err)
+	}
+
+	keepAlive := &config.KeepAliveConfig{Time: "10s", Timeout: "1s"}
+	app.config.GRPCClients = map[string]*config.GRPCClientConfig{
+		"billing":   {Address: "127.0.0.1:1", Timeout: "1s", KeepAlive: keepAlive, Enabled: true},
+		"inventory": {Address: "127.0.0.1:2", Timeout: "1s", KeepAlive: keepAlive, Enabled: false},
+	}
+
+	if err := app.Init(); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	t.Cleanup(func() { _ = app.Stop() })
+
+	// service + grpc-client-billing
+	if app.modules.Count() != 2 {
+		t.Fatalf("expected 2 modules, got %d", app.modules.Count())
+	}
+	if names := app.GRPCClients().Names(); len(names) != 1 || names[0] != "billing" {
+		t.Fatalf("unexpected client names %v", names)
+	}
+	if _, err := app.GRPCClients().Conn("billing"); err != nil {
+		t.Fatalf("Conn(billing): %v", err)
+	}
+	if err, ok := app.modules.HealthCheckAll(context.Background())["grpc-client-billing"]; !ok || err != nil {
+		t.Fatalf("expected healthy grpc-client-billing, got present=%v err=%v", ok, err)
+	}
+}
+
+func TestApp_NamedGRPCClientInitError(t *testing.T) {
+	app, err := NewApplication()
+	if err != nil {
+		t.Fatalf("NewApplication failed: %v", err)
+	}
+	app.config.GRPCClients = map[string]*config.GRPCClientConfig{
+		"billing": {Timeout: "1s", Enabled: true}, // missing address
+	}
+
+	if err := app.Init(); err == nil {
+		t.Fatal("expected Init to fail for a client without address")
 	}
 }

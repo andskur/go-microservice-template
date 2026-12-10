@@ -1000,6 +1000,8 @@ internal/grpcclient/         # Module wrapper (domain types)
 ├── interface.go             # IClient interface for testability
 ├── module.go                # Lifecycle + domain methods
 ├── conversions.go           # Proto ↔ internal/models
+├── dial.go                  # Shared dialer: Dial/DialOptions (all outgoing connections)
+├── named.go                 # NamedModule (grpc_clients.<name>) + Clients set
 ├── module_test.go           # Lifecycle tests
 ├── conversions_test.go      # Conversion tests
 └── mock/
@@ -1018,6 +1020,8 @@ internal/http/
 3. **Interface-based**: IClient interface allows easy mocking and testing
 4. **HTTP integration**: HTTP module receives grpcClient; passes to handlers
 5. **Service independence**: service layer has NO external client dependencies
+6. **Several peers**: declare them under `grpc_clients.<name>`; each is its own `NamedModule`, and
+   code gets connections via `Clients.Conn(name)` (see [GRPC_GUIDE.md](./GRPC_GUIDE.md#calling-other-services-grpc-clients))
 6. **Handler flexibility**: handlers choose strategy (external, local, both)
 
 ### Implementation Steps

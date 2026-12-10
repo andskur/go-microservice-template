@@ -5,10 +5,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/gofrs/uuid"
-	"google.golang.org/grpc/keepalive"
 
 	proto "microservice-template/api/proto/userservice"
 	"microservice-template/config"
@@ -45,36 +43,18 @@ func (m *Module) Init(ctx context.Context) error {
 
 	logger.Log().Infof("initializing %s module", m.Name())
 
-	// Parse timeout
-	timeout, err := time.ParseDuration(m.config.Timeout)
+	timeout, err := parseTimeout(m.config.Timeout)
 	if err != nil {
-		return fmt.Errorf("parse timeout: %w", err)
+		return err
 	}
 
-	// Parse keep-alive settings
-	kaTime, err := time.ParseDuration(m.config.KeepAlive.Time)
-	if err != nil {
-		return fmt.Errorf("parse keep-alive time: %w", err)
-	}
-
-	kaTimeout, err := time.ParseDuration(m.config.KeepAlive.Timeout)
-	if err != nil {
-		return fmt.Errorf("parse keep-alive timeout: %w", err)
-	}
-
-	kacp := keepalive.ClientParameters{
-		Time:                kaTime,
-		Timeout:             kaTimeout,
-		PermitWithoutStream: m.config.KeepAlive.PermitWithoutStream,
-	}
-
-	// Create client
-	client, err := userservice.New(m.config.Address, timeout, kacp)
+	// Shared dialer: keep-alive, default call timeout (and TLS, when configured).
+	conn, err := Dial(m.config)
 	if err != nil {
 		return fmt.Errorf("create user service client: %w", err)
 	}
 
-	m.client = client
+	m.client = userservice.NewFromConn(conn, timeout)
 
 	logger.Log().Infof("%s module initialized (address: %s)", m.Name(), m.config.Address)
 	return nil

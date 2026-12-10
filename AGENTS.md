@@ -148,6 +148,14 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Keep-alive: configurable via `grpc_client.keep_alive.*` for connection health.
 - Interface-based: `IClient` interface enables easy mocking in tests; mock implementation in `internal/grpcclient/mock/`.
 
+### Named gRPC Clients
+- Config map `grpc_clients.<name>.{address,enabled,timeout,keep_alive.*}` (`config.Scheme.GRPCClients`); empty by default; `enabled` defaults to true once declared.
+- Names (`^[a-z][a-z0-9_]*$`) come from config file keys or env `GRPC_CLIENT_NAMES` (comma-separated); `config.RegisterGRPCClientDefaults()` (called in `cmd/root` before Unmarshal) sets per-name defaults so `GRPC_CLIENTS_<NAME>_<KEY>` env overrides work without a file.
+- One `grpcclient.NamedModule` per enabled client (`grpc-client-<name>`), registered by `app.registerGRPCClients()` after `grpc_client`.
+- Shared dialer: `grpcclient.Dial(cfg, extra...)` / `DialOptions(cfg)` build every outgoing connection (credentials, keep-alive, default call timeout); reuse it for new peers.
+- Access: `*grpcclient.Clients` (`Conn(name)`, `Names()`; nil-safe) injected via `SetGRPCClients` into HTTP and gRPC modules; `app.GRPCClients()`.
+- Health fails only when the connection is missing or shut down, not when the peer is unreachable.
+
 ### gRPC Client Patterns
 - Location: hybrid - pure gRPC client in `pkg/<servicename>/`, module wrapper in `internal/grpcclient/`.
 - Separation: pkg works with proto types only; module handles proto ↔ domain conversions at boundary.

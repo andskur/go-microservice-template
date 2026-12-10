@@ -77,6 +77,10 @@ func initializeConfig(cmd *cobra.Command, cfg *config.Scheme) error {
 	viper.AutomaticEnv()
 	viper.AllowEmptyEnv(true)
 
+	if err := config.RegisterGRPCClientDefaults(); err != nil {
+		return fmt.Errorf("grpc clients config: %w", err)
+	}
+
 	bindFlags(cmd)
 
 	if err := viper.BindPFlags(cmd.Flags()); err != nil {

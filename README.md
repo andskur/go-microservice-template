@@ -258,6 +258,42 @@ make run
 - `grpc_client.keep_alive.timeout` - Keep-alive timeout (default: "1s")
 - `grpc_client.keep_alive.permit_without_stream` - Send pings without streams (default: true)
 
+**Named gRPC clients (`grpc_clients`):**
+
+A service that calls several peers declares one entry per peer. Each entry becomes its own module
+(`grpc-client-<name>`: own Init/Stop/HealthCheck, own name in logs). None are configured by default.
+
+```yaml
+grpc_clients:
+  billing:
+    address: "billing:9090"   # required
+    timeout: "5s"             # default call timeout (default: "30s")
+  inventory:
+    address: "inventory:9090"
+    enabled: false            # declared but off (default: true once declared)
+```
+
+Per-client keys: `address` (required), `enabled` (default: true), `timeout` (default: "30s"),
+`keep_alive.time` ("10s"), `keep_alive.timeout` ("1s"), `keep_alive.permit_without_stream` (true).
+Env overrides use `GRPC_CLIENTS_<NAME>_<KEY>`, e.g. `GRPC_CLIENTS_BILLING_ADDRESS`. Viper cannot
+discover map keys from env vars, so for env-only setups list the names in `GRPC_CLIENT_NAMES`:
+
+```bash
+export GRPC_CLIENT_NAMES=billing,inventory
+export GRPC_CLIENTS_BILLING_ADDRESS=billing:9090
+export GRPC_CLIENTS_INVENTORY_ADDRESS=inventory:9090
+```
+
+Names must match `^[a-z][a-z0-9_]*$`. Application code gets connections from the `grpcclient.Clients`
+set injected into the HTTP and gRPC modules (`SetGRPCClients`), or `app.GRPCClients()`, and builds
+generated stubs on them: `conn, err := clients.Conn("billing")`. All connections are built by
+`grpcclient.Dial`, the shared dialer (credentials, keep-alive, default call timeout). The health check
+only fails when a connection is missing or shut down, not while a peer is unreachable.
+
+The single `grpc_client` (userservice example with domain conversions) keeps working unchanged. To migrate,
+move its settings to `grpc_clients.<name>` and build your service's stub on `Clients.Conn("<name>")`;
+keep `grpc_client` only if you use the bundled `IClient` example.
+
 **Handler integration patterns:**
 
 The template demonstrates fetching from external service only. Alternative patterns are documented in handler code:
