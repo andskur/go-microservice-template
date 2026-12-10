@@ -890,7 +890,7 @@ paths:
 ### Monitoring
 
 1. **Metrics**: Add Prometheus metrics middleware
-2. **Tracing**: Add distributed tracing (Jaeger, Zipkin)
+2. **Tracing**: Set `tracing.enabled=true` (OpenTelemetry/OTLP). The HTTP module then wraps the chain with `middlewares.Tracing` (otelhttp; health endpoints excluded) and names spans by swagger route (`GET /api/v1/users`) via the `middlewares.TraceRoute` builder. Log with `logger.FromContext(r.Context())` to get `trace_id`/`span_id`.
 3. **Health Checks**: Implement real health checks
 4. **Logging**: Use structured logging with request IDs
 

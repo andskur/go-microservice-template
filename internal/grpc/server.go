@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/filters"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
@@ -28,7 +30,8 @@ type Server struct {
 }
 
 // NewServer creates a new gRPC server instance with configured middleware.
-func NewServer(cfg *config.GRPCConfig) (*Server, error) {
+// Extra options (e.g. TracingOption) are appended to the defaults.
+func NewServer(cfg *config.GRPCConfig, extra ...grpc.ServerOption) (*Server, error) {
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 
 	timeout, err := time.ParseDuration(cfg.Timeout)
@@ -74,6 +77,7 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 	if creds != nil {
 		opts = append(opts, grpc.Creds(creds))
 	}
+	opts = append(opts, extra...)
 
 	if cfg.NumStreamWorkers > 0 {
 		opts = append(opts, grpc.NumStreamWorkers(cfg.NumStreamWorkers))
@@ -102,6 +106,15 @@ func serverCredentials(cfg *config.TLSConfig) (credentials.TransportCredentials,
 
 	logger.Log().Infof("grpc server tls enabled (client auth: %s)", tlsconfig.ClientAuth(cfg))
 	return credentials.NewTLS(reloader.ServerConfig(tlsconfig.ClientAuth(cfg), "h2")), nil
+}
+
+// TracingOption returns the OpenTelemetry stats handler: server spans and
+// trace context extraction from incoming metadata, using the global
+// TracerProvider/propagator. Health checks are not traced.
+func TracingOption() grpc.ServerOption {
+	return grpc.StatsHandler(otelgrpc.NewServerHandler(
+		otelgrpc.WithFilter(filters.Not(filters.HealthCheck())),
+	))
 }
 
 // RegisterHealthService registers the standard gRPC health check service.

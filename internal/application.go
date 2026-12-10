@@ -20,6 +20,7 @@ import (
 	redismod "microservice-template/internal/redis"
 	"microservice-template/internal/repository"
 	"microservice-template/internal/service"
+	"microservice-template/internal/tracing"
 	wsmod "microservice-template/internal/websocket"
 	"microservice-template/pkg/logger"
 	"microservice-template/pkg/version"
@@ -80,6 +81,11 @@ func (app *App) registerModules() error {
 	// 0. Health port (optional): registered first so it starts first and stops
 	// last; /ready reports 503 as soon as shutdown begins.
 	if err := app.registerHealth(); err != nil {
+		return err
+	}
+
+	// 0b. Tracing next: installs the global TracerProvider/propagator used by other modules.
+	if err := app.registerTracing(); err != nil {
 		return err
 	}
 
@@ -158,6 +164,7 @@ func (app *App) registerModules() error {
 
 		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient, httpmod.WithRedis(redisClient))
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
+		httpModule.SetTracing(app.tracingEnabled())
 		app.modules.Register(httpModule)
 
 		// Initialize HTTP module
@@ -171,6 +178,7 @@ func (app *App) registerModules() error {
 		logger.Log().Info("grpc enabled, registering grpc module")
 
 		grpcModule := grpcmod.NewModule(app.config.GRPC, app.svc)
+		grpcModule.SetTracing(app.tracingEnabled())
 		app.modules.Register(grpcModule)
 
 		// Initialize gRPC module
@@ -267,6 +275,28 @@ func (app *App) registerHealth() error {
 		return fmt.Errorf("init health module: %w", err)
 	}
 	return nil
+}
+
+// registerTracing registers and initializes the tracing module when enabled.
+// It must run before other modules so their instrumentation picks up the provider.
+func (app *App) registerTracing() error {
+	if !app.tracingEnabled() {
+		return nil
+	}
+	logger.Log().Info("tracing enabled, registering tracing module")
+
+	tracingModule := tracing.NewModule(app.config.Tracing, app.version.Service, app.version.Tag, app.config.Env)
+	app.modules.Register(tracingModule)
+	if err := tracingModule.Init(context.Background()); err != nil {
+		return fmt.Errorf("init tracing module: %w", err)
+	}
+	return nil
+}
+
+// tracingEnabled reports whether transports should be instrumented with OpenTelemetry.
+// When false no instrumentation is installed at all (zero overhead).
+func (app *App) tracingEnabled() bool {
+	return app.config.Tracing != nil && app.config.Tracing.Enabled
 }
 
 // Serve starts all modules and blocks until a shutdown signal is received

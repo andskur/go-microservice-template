@@ -94,6 +94,7 @@ The template includes configuration placeholders for common modules:
 | Redis | Redis client (go-redis v9) injected into service and HTTP | `redis` | ✅ Implemented (enabled when `redis.enabled` is true) |
 | NATS JetStream | Jobs and events: streams, retrying publisher, durable pull-consumer workers | `nats` | ✅ Implemented (enabled when `nats.enabled` is true) |
 | Health port | Plaintext liveness/readiness probes for Kubernetes | `health` | ✅ Implemented (enabled when `health.enabled` is true) |
+| Tracing | OpenTelemetry tracing (OTLP exporter) for HTTP and gRPC | `tracing` | ✅ Implemented (enabled when `tracing.enabled` is true) |
 
 ### Enabling Modules
 
@@ -599,6 +600,27 @@ readinessProbe:
 ```
 
 See [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) for how module health checks feed the probes.
+
+### Tracing (OpenTelemetry)
+
+Optional, off by default. When enabled, the tracing module is registered right after the health module, **before all other modules**: it installs the global OpenTelemetry `TracerProvider` (OTLP exporter, `ParentBased(TraceIDRatioBased)` sampler) and the W3C TraceContext + Baggage propagator, and flushes pending spans on shutdown (bounded to 5s).
+
+| Key | Env | Default | Description |
+|---|---|---|---|
+| `tracing.enabled` | `TRACING_ENABLED` | `false` | Enable tracing. |
+| `tracing.endpoint` | `TRACING_ENDPOINT` | `localhost:4317` | OTLP collector `host:port` (use `4318` with `protocol=http`). |
+| `tracing.protocol` | `TRACING_PROTOCOL` | `grpc` | OTLP transport: `grpc` or `http`. |
+| `tracing.insecure` | `TRACING_INSECURE` | `true` | Plaintext to the collector (typical for a sidecar/in-cluster collector). Set `false` for TLS. |
+| `tracing.sample_ratio` | `TRACING_SAMPLE_RATIO` | `1.0` | Fraction of new traces sampled (0..1); an incoming sampled parent is always honored. |
+
+- Resource: `service.name` and `service.version` from `pkg/version`, `deployment.environment.name` from `env`; `OTEL_RESOURCE_ATTRIBUTES`/`OTEL_SERVICE_NAME` are merged too.
+- Instrumented when enabled: HTTP server (`otelhttp`, span names like `GET /api/v1/users`, health endpoints excluded), gRPC server and the gRPC client module (`otelgrpc` stats handlers, gRPC health checks excluded). When disabled, no instrumentation is installed at all.
+- Logs: entries written with `logger.FromContext(ctx)` inside a span get `trace_id` and `span_id` fields.
+- Propagation is global (`otel.GetTextMapPropagator()`), so other transports (e.g. NATS message headers) inject/extract with the same propagator.
+
+```bash
+TRACING_ENABLED=true TRACING_ENDPOINT=otel-collector:4317 HTTP_ENABLED=true make run
+```
 
 ### Adding Custom Modules
 

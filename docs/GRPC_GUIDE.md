@@ -211,4 +211,5 @@ grpcurl -cacert ca.crt -cert tls.crt -key tls.key localhost:9090 list
 - Keep health checks fast (<2s).
 - Adjust keep-alives and message sizes via config if needed.
 - Enable TLS/mTLS with `grpc.tls.*` and the clients' `tls.*` keys (see [TLS and mTLS](#tls-and-mtls)); plaintext is the default.
-- For metrics/tracing, add interceptors later (kept minimal here).
+- Tracing: with `tracing.enabled=true` the server gets the otelgrpc stats handler (`TracingOption()`, health checks excluded) and the gRPC client module gets the client stats handler, so W3C trace context flows across calls. Log with `logger.FromContext(ctx)` in handlers to include `trace_id`/`span_id`.
+- For metrics, add interceptors later (kept minimal here).
