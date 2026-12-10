@@ -24,6 +24,24 @@ const (
 // (`grpc_clients.<name>.address` <-> `GRPC_CLIENTS_<NAME>_ADDRESS`).
 var grpcClientNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+// grpcClientReservedSuffix is rejected at the end of a client name: with it,
+// `GRPC_CLIENTS_<NAME>_TIMEOUT` would be read as the keep_alive.timeout of a
+// client without the suffix, so the client could not be set from env.
+const grpcClientReservedSuffix = "_keep_alive"
+
+// validateGRPCClientName checks that name can be used in both the config file
+// and env.
+func validateGRPCClientName(name string) error {
+	if !grpcClientNameRe.MatchString(name) {
+		return fmt.Errorf("grpc client name %q: must match %s", name, grpcClientNameRe)
+	}
+	if strings.HasSuffix(name, grpcClientReservedSuffix) {
+		return fmt.Errorf("grpc client name %q: must not end in %q (ambiguous in env)",
+			name, grpcClientReservedSuffix)
+	}
+	return nil
+}
+
 // grpcClientDefaults are applied to every declared named client. The keys are
 // the client's fields; together they are every key RegisterGRPCClients knows.
 var grpcClientDefaults = map[string]any{
@@ -62,14 +80,16 @@ var grpcClientEnvFields = func() []string {
 // name gets the per-client defaults. With viper.AutomaticEnv and a "." -> "_"
 // key replacer, `GRPC_CLIENTS_<NAME>_<FIELD>` then overrides the file value.
 //
-// An env var with the GRPC_CLIENTS_ prefix but no known field suffix, or a
-// client name that does not match ^[a-z][a-z0-9_]*$, is an error: it is
-// almost always a typo that would otherwise silently leave a client unset.
+// An unknown field, in the config file (`grpc_clients.<name>.<field>`) or in
+// env (a GRPC_CLIENTS_ var without a known field suffix), is an error, and so
+// is a client name that does not match ^[a-z][a-z0-9_]*$ or ends in
+// "_keep_alive": these are almost always typos that would otherwise silently
+// leave a setting at its default. Only grpc_clients is checked this strictly.
 func RegisterGRPCClients(environ []string) error {
 	names := make(map[string]struct{})
 
-	for name := range viper.GetStringMap(GRPCClientsKey) {
-		names[name] = struct{}{}
+	if err := checkGRPCClientFileKeys(names); err != nil {
+		return err
 	}
 
 	for _, kv := range environ {
@@ -86,8 +106,8 @@ func RegisterGRPCClients(environ []string) error {
 	}
 
 	for name := range names {
-		if !grpcClientNameRe.MatchString(name) {
-			return fmt.Errorf("grpc client name %q: must match %s", name, grpcClientNameRe)
+		if err := validateGRPCClientName(name); err != nil {
+			return err
 		}
 		for field, value := range grpcClientDefaults {
 			viper.SetDefault(GRPCClientsKey+"."+name+"."+field, value)
@@ -95,6 +115,32 @@ func RegisterGRPCClients(environ []string) error {
 	}
 
 	return nil
+}
+
+// checkGRPCClientFileKeys adds the client names declared in the config file to
+// names and rejects keys under `grpc_clients.<name>` that are not client fields.
+// Call it before the per-client defaults are set, so only file keys are seen.
+func checkGRPCClientFileKeys(names map[string]struct{}) error {
+	prefix := GRPCClientsKey + "."
+	for _, key := range viper.AllKeys() {
+		rest, ok := strings.CutPrefix(key, prefix)
+		if !ok {
+			continue
+		}
+		name, field, _ := strings.Cut(rest, ".")
+		if _, known := grpcClientDefaults[field]; !known {
+			return fmt.Errorf("config %s: unknown gRPC client setting (fields: %s)",
+				key, strings.Join(grpcClientFields(), ", "))
+		}
+		names[name] = struct{}{}
+	}
+	return nil
+}
+
+func grpcClientFields() []string {
+	fields := append([]string(nil), grpcClientEnvFields...)
+	sort.Strings(fields)
+	return fields
 }
 
 // grpcClientNameFromEnv splits "<NAME>_<FIELD>" (prefix already removed) and
@@ -134,8 +180,8 @@ func (s *Scheme) EnabledGRPCClients() (map[string]*GRPCClientConfig, error) {
 		if cfg == nil || !cfg.Enabled {
 			continue
 		}
-		if !grpcClientNameRe.MatchString(name) {
-			return nil, fmt.Errorf("grpc client name %q: must match %s", name, grpcClientNameRe)
+		if err := validateGRPCClientName(name); err != nil {
+			return nil, err
 		}
 		if cfg.Address == "" {
 			return nil, fmt.Errorf("grpc client %q: address is required (%s.%s.address)", name, GRPCClientsKey, name)

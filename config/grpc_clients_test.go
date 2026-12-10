@@ -173,9 +173,39 @@ func TestRegisterGRPCClients_Errors(t *testing.T) {
 			want:    "must match",
 		},
 		{
+			name:    "env name ending in _keep_alive",
+			environ: []string{"GRPC_CLIENTS_PEER_KEEP_ALIVE_ADDRESS=x:1"},
+			want:    "must not end in",
+		},
+		{
 			name: "file name with dash",
 			yaml: "grpc_clients:\n  user-service:\n    address: x:1\n",
 			want: "must match",
+		},
+		{
+			name: "file field typo",
+			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    timout: 5s\n",
+			want: "config grpc_clients.waitlist.timout: unknown gRPC client setting",
+		},
+		{
+			name: "file nested field typo",
+			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    keep_alive:\n      tme: 5s\n",
+			want: "config grpc_clients.waitlist.keep_alive.tme: unknown gRPC client setting",
+		},
+		{
+			name: "file unsupported block",
+			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    tls:\n      enabled: true\n",
+			want: "unknown gRPC client setting",
+		},
+		{
+			name: "file client without a map",
+			yaml: "grpc_clients:\n  waitlist: x:1\n",
+			want: "unknown gRPC client setting",
+		},
+		{
+			name: "file name ending in _keep_alive",
+			yaml: "grpc_clients:\n  peer_keep_alive:\n    address: x:1\n",
+			want: "must not end in",
 		},
 	}
 
@@ -278,6 +308,13 @@ func TestEnabledGRPCClients(t *testing.T) {
 				"Oracle": {Enabled: true, Address: "oracle:9090"},
 			}},
 			wantErr: "must match",
+		},
+		{
+			name: "name ending in _keep_alive",
+			scheme: &Scheme{GRPCClients: map[string]*GRPCClientConfig{
+				"peer_keep_alive": {Enabled: true, Address: "peer:9090"},
+			}},
+			wantErr: "must not end in",
 		},
 	}
 
