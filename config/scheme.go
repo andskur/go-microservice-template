@@ -98,7 +98,7 @@ type WebSocketConfig struct {
 	PongWait        string          `mapstructure:"pong_wait"`         // Pong response timeout (e.g., "60s")
 	WriteWait       string          `mapstructure:"write_wait"`        // Write deadline (e.g., "10s")
 	MaxMessageSize  int64           `mapstructure:"max_message_size"`  // Max message size in bytes
-	Port            int             `mapstructure:"port"`              // Server port (e.g., 8081)
+	Port            int             `mapstructure:"port"`              // Server port (e.g., 8082)
 	ReadBufferSize  int             `mapstructure:"read_buffer_size"`  // Read buffer size in bytes
 	WriteBufferSize int             `mapstructure:"write_buffer_size"` // Write buffer size in bytes
 	Enabled         bool            `mapstructure:"enabled"`           // Enable WebSocket module

@@ -617,7 +617,7 @@ spec:
 
 - Use `timeoutSeconds` of 3 or more: the server allows 2s for the module checks.
 - Keep `HEALTH_SHUTDOWN_DELAY` at least one readiness `periodSeconds`, so the kubelet sees the 503.
-- The WebSocket module also defaults to 8081; when both are on, move one of them.
+- The WebSocket module defaults to 8082, so it doesn't clash with the health port.
 
 ## Example: Database Module
 

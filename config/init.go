@@ -85,7 +85,7 @@ func setDefaults() {
 	// WebSocket module defaults
 	viper.SetDefault("websocket.enabled", false)
 	viper.SetDefault("websocket.host", "0.0.0.0")
-	viper.SetDefault("websocket.port", 8081)
+	viper.SetDefault("websocket.port", 8082)
 	viper.SetDefault("websocket.timeout", "30s")
 	viper.SetDefault("websocket.read_buffer_size", 1024)
 	viper.SetDefault("websocket.write_buffer_size", 1024)

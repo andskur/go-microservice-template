@@ -312,7 +312,7 @@ The WebSocket module provides real-time bidirectional communication with pub/sub
 ```bash
 export WEBSOCKET_ENABLED=true
 export WEBSOCKET_HOST=0.0.0.0
-export WEBSOCKET_PORT=8081
+export WEBSOCKET_PORT=8082
 
 # Run the service
 make run
@@ -321,7 +321,7 @@ make run
 **Configuration options:**
 - `websocket.enabled` - Enable/disable WebSocket server (default: false)
 - `websocket.host` - Server host (default: 0.0.0.0)
-- `websocket.port` - Server port (default: 8081)
+- `websocket.port` - Server port (default: 8082)
 - `websocket.max_message_size` - Max message size in bytes (default: 512000)
 - `websocket.limits.max_connections` - Global connection limit (default: 0 = unlimited)
 - `websocket.limits.max_connections_per_room` - Per-room limit (default: 0 = unlimited)
@@ -332,7 +332,7 @@ make run
 npm install -g wscat
 
 # Connect
-wscat -c ws://localhost:8081/ws
+wscat -c ws://localhost:8082/ws
 
 # Subscribe to a room
 > {"type":"subscribe","room":"notifications"}
@@ -354,7 +354,7 @@ wscat -c ws://localhost:8081/ws
 
 **Health endpoint:**
 ```bash
-curl http://localhost:8081/health
+curl http://localhost:8082/health
 # Returns: {"status":"healthy","clients":5,"rooms":2}
 ```
 
@@ -397,7 +397,7 @@ The health module is registered first, so it **starts first and stops last**. On
 
 Server timeouts are tight (2s to read a request, 5s to write, 2s budget for all module checks), so set the probe `timeoutSeconds` to 3 or more.
 
-> The WebSocket module also defaults to port 8081. If you enable both, move one of them (e.g. `WEBSOCKET_PORT=8082`); otherwise the second one fails to start with "address already in use".
+> The WebSocket module defaults to port 8082, so it doesn't clash with the health port.
 
 **Kubernetes probe example:**
 ```yaml

@@ -307,7 +307,7 @@ El módulo WebSocket proporciona comunicación bidireccional en tiempo real con 
 ```bash
 export WEBSOCKET_ENABLED=true
 export WEBSOCKET_HOST=0.0.0.0
-export WEBSOCKET_PORT=8081
+export WEBSOCKET_PORT=8082
 
 # Ejecutar el servicio
 make run
@@ -316,7 +316,7 @@ make run
 **Opciones de configuración:**
 - `websocket.enabled` - Habilitar/deshabilitar servidor WebSocket (predeterminado: false)
 - `websocket.host` - Host del servidor (predeterminado: 0.0.0.0)
-- `websocket.port` - Puerto del servidor (predeterminado: 8081)
+- `websocket.port` - Puerto del servidor (predeterminado: 8082)
 - `websocket.max_message_size` - Tamaño máximo de mensaje en bytes (predeterminado: 512000)
 - `websocket.limits.max_connections` - Límite global de conexiones (predeterminado: 0 = ilimitado)
 - `websocket.limits.max_connections_per_room` - Límite por sala (predeterminado: 0 = ilimitado)
@@ -327,7 +327,7 @@ make run
 npm install -g wscat
 
 # Conectar
-wscat -c ws://localhost:8081/ws
+wscat -c ws://localhost:8082/ws
 
 # Suscribirse a una sala
 > {"type":"subscribe","room":"notifications"}
@@ -349,7 +349,7 @@ wscat -c ws://localhost:8081/ws
 
 **Endpoint de salud:**
 ```bash
-curl http://localhost:8081/health
+curl http://localhost:8082/health
 # Devuelve: {"status":"healthy","clients":5,"rooms":2}
 ```
 
@@ -388,7 +388,7 @@ El módulo de salud se registra primero: **arranca el primero y se detiene el ú
 
 Los timeouts del servidor son cortos (2s para leer, 5s para escribir, 2s para todos los chequeos), así que usa `timeoutSeconds` de 3 o más en las sondas.
 
-> El módulo WebSocket también usa el puerto 8081 por defecto. Si habilitas ambos, mueve uno (p. ej. `WEBSOCKET_PORT=8082`).
+> El módulo WebSocket usa el puerto 8082 por defecto, así que no choca con el puerto de salud.
 
 Ver [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) para un ejemplo de sondas.
 

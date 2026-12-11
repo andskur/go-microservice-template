@@ -310,7 +310,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 websocket:
   enabled: true
   host: "0.0.0.0"
-  port: 8081
+  port: 8082
   max_message_size: 512000  # 500KB
   ping_interval: "54s"
   pong_wait: "60s"
@@ -323,8 +323,8 @@ websocket:
 - Test module lifecycle with `go test ./internal/websocket/...`.
 - Integration tests use real WebSocket connections via `gorilla/websocket` client.
 - Test pub/sub: connect multiple clients, subscribe to room, verify message delivery.
-- Health check: `curl http://localhost:8081/health`.
-- Manual testing: `wscat -c ws://localhost:8081/ws`.
+- Health check: `curl http://localhost:8082/health`.
+- Manual testing: `wscat -c ws://localhost:8082/ws`.
 
 ### WebSocket Custom Handlers
 - Extend `HandleMessage()` in `internal/websocket/handlers.go` for custom message types.
@@ -338,7 +338,7 @@ websocket:
 - Registered first in `registerModules()` so it starts first and stops last. Don't register modules before it.
 - Readiness = the pod's own state. Never make a module's `HealthCheck` depend on a peer service (gRPC clients report healthy unless shut down). For a dependency whose outage the pod tolerates (fail-open cache), implement `ReadinessExempter` (`ReadinessExempt() bool`) or list the module in `health.readiness_exempt`.
 - JSON bodies hold per-module status only; never put error text or secrets in them.
-- Not part of the Kubernetes Service; only the kubelet talks to it. WebSocket also defaults to 8081, so change one port when both are on.
+- Not part of the Kubernetes Service; only the kubelet talks to it. WebSocket defaults to 8082 so the two never clash.
 
 ### Repository Layer with go-pg
 - Repository module wraps `*pg.DB` connection and implements `IRepository` interface.

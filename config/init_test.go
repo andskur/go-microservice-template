@@ -85,3 +85,19 @@ func TestHealthFromEnv(t *testing.T) {
 		t.Errorf("HEALTH_READINESS_EXEMPT: got %v, want [redis nats]", got)
 	}
 }
+
+// The deploy charts probe the health port on 8081, so no other module may
+// default to it.
+func TestWebSocketDefaultPortDoesNotClashWithHealth(t *testing.T) {
+	t.Cleanup(func() { viper.Reset() })
+
+	cfg := loadFromEnv(t)
+	if cfg.WebSocket.Port != 8082 {
+		t.Errorf("websocket port default: got %d, want 8082", cfg.WebSocket.Port)
+	}
+	for name, port := range map[string]int{"http": cfg.HTTP.Port, "grpc": cfg.GRPC.Port, "websocket": cfg.WebSocket.Port} {
+		if port == cfg.Health.Port {
+			t.Errorf("%s default port %d clashes with the health port", name, port)
+		}
+	}
+}
