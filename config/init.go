@@ -2,6 +2,8 @@
 package config
 
 import (
+	"strings"
+
 	"github.com/spf13/viper"
 )
 
@@ -70,8 +72,19 @@ func setDefaults() {
 	viper.SetDefault("http.rate_limit.burst", 20)
 	viper.SetDefault("http.rate_limit.idle_ttl", "5m")
 	viper.SetDefault("http.rate_limit.trusted_proxies", []string{})
-	viper.SetDefault("http.rate_limit.backend", "memory") // memory | redis (redis requires redis.enabled)
-	viper.SetDefault("http.rate_limit.fail_open", true)   // allow requests when the redis backend errors
+	viper.SetDefault("http.rate_limit.backend", "memory")                   // memory | redis (redis requires redis.enabled)
+	viper.SetDefault("http.rate_limit.fail_open", true)                     // allow requests when the redis backend errors
+	viper.SetDefault("http.rate_limit.client_ip_header", "Ali-Cdn-Real-Ip") // read only from trusted_proxies
+	viper.SetDefault("http.rate_limit.trust_forwarded_for", false)          // X-Forwarded-For is opt-in
+	viper.SetDefault("http.rate_limit.redis.key_prefix", "rl:")
+	viper.SetDefault("http.rate_limit.session.header", "") // e.g. X-Session-Id
+	viper.SetDefault("http.rate_limit.session.cookie", "") // e.g. cc_sid
+	// Per-route limits: registering a route's keys lets env vars such as
+	// HTTP_RATE_LIMIT_ROUTES_GETUSERBYEMAIL_RATE bind (viper only binds env
+	// for known keys). Rate 0 = the route uses the default limit.
+	for _, route := range RateLimitRoutes() {
+		SetRateLimitRouteDefaults(route, RateLimitRouteConfig{})
+	}
 
 	// Auth service defaults (for future use)
 	viper.SetDefault("http.auth_service.address", "localhost:9091")
@@ -107,4 +120,22 @@ func setDefaults() {
 	viper.SetDefault("redis.tls.enabled", false)
 	viper.SetDefault("redis.tls.ca_file", "")
 	viper.SetDefault("redis.tls.server_name", "")
+}
+
+// RateLimitRoutes names the routes (swagger operationIds) whose
+// http.rate_limit.routes.<name>.* keys are registered as defaults, so their
+// limits can be set from env vars alone. Add your API's operationIds here.
+func RateLimitRoutes() []string {
+	return []string{"getUserByEmail"}
+}
+
+// SetRateLimitRouteDefaults registers the http.rate_limit.routes.<name>.*
+// defaults for one route. Viper lowercases keys, so the env var for route
+// "createSignup" is HTTP_RATE_LIMIT_ROUTES_CREATESIGNUP_RATE.
+func SetRateLimitRouteDefaults(name string, route RateLimitRouteConfig) {
+	prefix := "http.rate_limit.routes." + strings.ToLower(name) + "."
+	viper.SetDefault(prefix+"match", route.Match)
+	viper.SetDefault(prefix+"period", route.Period)
+	viper.SetDefault(prefix+"rate", route.Rate)
+	viper.SetDefault(prefix+"burst", route.Burst)
 }

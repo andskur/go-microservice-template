@@ -19,29 +19,22 @@ type memoryLimiter struct {
 	now       func() time.Time
 	clients   map[string]*limiterEntry
 	lastSweep time.Time
-	limit     rate.Limit
-	burst     int
 	idleTTL   time.Duration
 	mu        sync.Mutex
 }
 
-func newMemoryLimiter(requestsPerSec float64, burst int, idleTTL time.Duration) *memoryLimiter {
+func newMemoryLimiter(idleTTL time.Duration) *memoryLimiter {
 	return &memoryLimiter{
 		now:     time.Now,
 		clients: make(map[string]*limiterEntry),
-		limit:   rate.Limit(requestsPerSec),
-		burst:   burst,
 		idleTTL: idleTTL,
 	}
 }
 
-// allow implements limiterBackend; the memory backend never fails.
-func (ml *memoryLimiter) allow(_ context.Context, key string) (bool, error) {
-	return ml.allowKey(key), nil
-}
-
-// allowKey reports whether a request for key may proceed.
-func (ml *memoryLimiter) allowKey(key string) bool {
+// allow implements limiterBackend; the memory backend never fails. A key's
+// bucket is created with l on first use (keys include the route, so a key
+// always has the same limit).
+func (ml *memoryLimiter) allow(_ context.Context, key string, l limit) (result, error) {
 	ml.mu.Lock()
 	defer ml.mu.Unlock()
 
@@ -50,12 +43,21 @@ func (ml *memoryLimiter) allowKey(key string) bool {
 
 	e, ok := ml.clients[key]
 	if !ok {
-		e = &limiterEntry{limiter: rate.NewLimiter(ml.limit, ml.burst)}
+		perSec := rate.Limit(float64(l.rate) / l.period.Seconds())
+		e = &limiterEntry{limiter: rate.NewLimiter(perSec, l.burst)}
 		ml.clients[key] = e
 	}
 	e.lastSeen = now
 
-	return e.limiter.AllowN(now, 1)
+	r := e.limiter.ReserveN(now, 1)
+	if !r.OK() {
+		return result{retryAfter: l.period}, nil
+	}
+	if delay := r.DelayFrom(now); delay > 0 {
+		r.CancelAt(now)
+		return result{retryAfter: delay}, nil
+	}
+	return result{allowed: true, remaining: int(e.limiter.TokensAt(now))}, nil
 }
 
 // sweepLocked evicts idle limiters at most once per idleTTL/2.

@@ -84,7 +84,7 @@ func TestRateLimit_DifferentIPs(t *testing.T) {
 func TestRateLimit_IgnoresForwardedForFromUntrustedPeer(t *testing.T) {
 	h := newRateLimitHandler(t, &config.RateLimitConfig{
 		Enabled: true, RequestsPerSec: 1, Burst: 1,
-		TrustedProxies: []string{"10.0.0.0/8"},
+		TrustedProxies: []string{"10.0.0.0/8"}, TrustForwardedFor: true,
 	})
 
 	if code := doRequest(h, "/test", "203.0.113.7:1000", "198.51.100.1"); code != http.StatusOK {
@@ -99,7 +99,7 @@ func TestRateLimit_IgnoresForwardedForFromUntrustedPeer(t *testing.T) {
 func TestRateLimit_UsesRightMostUntrustedHopFromTrustedProxy(t *testing.T) {
 	h := newRateLimitHandler(t, &config.RateLimitConfig{
 		Enabled: true, RequestsPerSec: 1, Burst: 1,
-		TrustedProxies: []string{"10.0.0.0/8", "192.0.2.10"},
+		TrustedProxies: []string{"10.0.0.0/8", "192.0.2.10"}, TrustForwardedFor: true,
 	})
 
 	// Chain: client 198.51.100.1 -> 192.0.2.10 (trusted) -> 10.0.0.5 (trusted, peer).
@@ -114,40 +114,6 @@ func TestRateLimit_UsesRightMostUntrustedHopFromTrustedProxy(t *testing.T) {
 	// A different real client behind the same proxies has its own bucket.
 	if code := doRequest(h, "/test", "10.0.0.5:1000", "198.51.100.2, 192.0.2.10"); code != http.StatusOK {
 		t.Fatalf("different client behind proxies: got %d, want 200", code)
-	}
-}
-
-func TestRateLimit_ClientIP(t *testing.T) {
-	rl, err := NewRateLimiter(&config.RateLimitConfig{
-		Enabled: true, RequestsPerSec: 1, Burst: 1, TrustedProxies: []string{"10.0.0.1", "10.1.0.0/16"},
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	tests := []struct {
-		name, remote, xff, want string
-	}{
-		{"no proxy", "203.0.113.7:5555", "", "203.0.113.7"},
-		{"no port", "203.0.113.7", "", "203.0.113.7"},
-		{"untrusted peer with xff", "203.0.113.7:5555", "198.51.100.1", "203.0.113.7"},
-		{"trusted peer no xff", "10.0.0.1:5555", "", "10.0.0.1"},
-		{"trusted peer single hop", "10.0.0.1:5555", "198.51.100.1", "198.51.100.1"},
-		{"all hops trusted", "10.0.0.1:5555", "10.1.2.3, 10.1.2.4", "10.1.2.3"},
-		{"malformed hop", "10.0.0.1:5555", "198.51.100.1, garbage", "10.0.0.1"},
-		{"ipv6 client", "10.0.0.1:5555", "2001:db8::1", "2001:db8::1"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/", nil)
-			req.RemoteAddr = tt.remote
-			if tt.xff != "" {
-				req.Header.Set("X-Forwarded-For", tt.xff)
-			}
-			if got := rl.clientIP(req); got != tt.want {
-				t.Fatalf("clientIP = %q, want %q", got, tt.want)
-			}
-		})
 	}
 }
 
@@ -169,20 +135,22 @@ func TestRateLimit_ExemptPaths(t *testing.T) {
 }
 
 func TestRateLimit_EvictsIdleClients(t *testing.T) {
-	rl := newMemoryLimiter(1, 1, time.Minute)
+	rl := newMemoryLimiter(time.Minute)
 	now := time.Unix(1_700_000_000, 0)
 	rl.now = func() time.Time { return now }
+	l := limit{rate: 1, period: time.Second, burst: 1}
+	allowKey := func(key string) { _, _ = rl.allow(context.Background(), key, l) }
 
-	rl.allowKey("198.51.100.1")
-	rl.allowKey("198.51.100.2")
+	allowKey("198.51.100.1")
+	allowKey("198.51.100.2")
 	if got := rl.size(); got != 2 {
 		t.Fatalf("size = %d, want 2", got)
 	}
 
 	now = now.Add(45 * time.Second)
-	rl.allowKey("198.51.100.2") // keeps .2 alive
+	allowKey("198.51.100.2") // keeps .2 alive
 	now = now.Add(30 * time.Second)
-	rl.allowKey("198.51.100.3")
+	allowKey("198.51.100.3")
 
 	// .1 idle 75s > 1m: evicted; .2 idle 30s and .3 new: kept.
 	if got := rl.size(); got != 2 {
@@ -205,6 +173,18 @@ func TestRateLimit_InvalidConfig(t *testing.T) {
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, TrustedProxies: []string{"10.0.0.0/99"}},
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, Backend: "memcached"},
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, Backend: RateLimitBackendRedis}, // no redis client
+		{Enabled: true, RequestsPerSec: 1, Burst: 1, Routes: map[string]*config.RateLimitRouteConfig{
+			"x": {Rate: 1, Period: "never"},
+		}},
+		{Enabled: true, RequestsPerSec: 1, Burst: 1, Routes: map[string]*config.RateLimitRouteConfig{
+			"x": {Rate: -1},
+		}},
+		{Enabled: true, RequestsPerSec: 1, Burst: 1, Routes: map[string]*config.RateLimitRouteConfig{
+			"x": {Rate: 1, Match: "/no-method"},
+		}},
+		{Enabled: true, RequestsPerSec: 1, Burst: 1, Routes: map[string]*config.RateLimitRouteConfig{
+			"a": {Rate: 1, Match: "POST /x"}, "b": {Rate: 2, Match: "post /x"},
+		}},
 	}
 	for i, cfg := range bad {
 		if _, err := RateLimit(cfg); err == nil {

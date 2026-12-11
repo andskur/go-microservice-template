@@ -55,19 +55,55 @@ type CORSConfig struct {
 
 // RateLimitConfig holds rate limiting settings.
 type RateLimitConfig struct {
+	// Routes sets per-route limits, keyed by a route name. A route matches by
+	// its Match ("METHOD /swagger/path/{template}") or, without Match, by the
+	// swagger operationId equal to the name (case-insensitive). Unlisted
+	// routes share the default limit (RequestsPerSec/Burst).
+	Routes  map[string]*RateLimitRouteConfig `mapstructure:"routes"`
+	Redis   *RateLimitRedisConfig            `mapstructure:"redis"`   // Redis backend settings
+	Session *RateLimitSessionConfig          `mapstructure:"session"` // Optional per-session key
+
 	IdleTTL string `mapstructure:"idle_ttl"` // Evict per-client limiters idle this long (e.g., "5m"); memory backend only
 	// Backend stores the limits: "memory" (per replica, default) or "redis"
 	// (shared across replicas; requires redis.enabled=true).
 	Backend string `mapstructure:"backend"`
-	// TrustedProxies lists proxy IPs/CIDRs (e.g. the load balancer subnet) whose
-	// X-Forwarded-For header is honored. Empty = always key on the TCP peer.
+	// ClientIPHeader holds the client IP set by a trusted proxy (default
+	// "Ali-Cdn-Real-Ip"); read only when the TCP peer is in TrustedProxies.
+	ClientIPHeader string `mapstructure:"client_ip_header"`
+	// TrustedProxies lists the IPs/CIDRs of direct peers (e.g. the ingress)
+	// whose ClientIPHeader is honored. Empty = always key on the TCP peer.
 	TrustedProxies []string `mapstructure:"trusted_proxies"`
-	// RequestsPerSec is the sustained request rate per client IP (e.g., 100.0).
+	// RequestsPerSec is the default sustained request rate per key (e.g., 100.0).
 	RequestsPerSec float64 `mapstructure:"requests_per_sec"`
-	Burst          int     `mapstructure:"burst"`   // Burst size (e.g., 20)
+	Burst          int     `mapstructure:"burst"`   // Default burst size (e.g., 20)
 	Enabled        bool    `mapstructure:"enabled"` // Enable rate limiting middleware
 	// FailOpen allows requests when the backend (Redis) fails; false rejects them with 503.
 	FailOpen bool `mapstructure:"fail_open"`
+	// TrustForwardedFor (opt-in) also reads X-Forwarded-For from trusted peers
+	// (right-most hop that is not a trusted proxy) when ClientIPHeader is absent.
+	TrustForwardedFor bool `mapstructure:"trust_forwarded_for"`
+}
+
+// RateLimitRouteConfig is the limit of one route: Rate requests per Period,
+// with up to Burst at once.
+type RateLimitRouteConfig struct {
+	Match  string `mapstructure:"match"`  // "POST /signups"; empty = the route name is the operationId
+	Period string `mapstructure:"period"` // e.g. "1s", "1m"; empty = 1s
+	Rate   int    `mapstructure:"rate"`   // Requests per period; 0 = route not configured (default limit)
+	Burst  int    `mapstructure:"burst"`  // Max requests at once; 0 = Rate
+}
+
+// RateLimitRedisConfig holds settings of the Redis rate limit backend.
+type RateLimitRedisConfig struct {
+	KeyPrefix string `mapstructure:"key_prefix"` // Prefix of every limiter key (default "rl:")
+}
+
+// RateLimitSessionConfig names where an optional session id is read from.
+// When a request carries one, it is limited per session in addition to per
+// client IP; a missing or spoofed id never removes the IP limit.
+type RateLimitSessionConfig struct {
+	Header string `mapstructure:"header"` // e.g. "X-Session-Id"; empty = not used
+	Cookie string `mapstructure:"cookie"` // e.g. "cc_sid"; empty = not used (header wins when both are present)
 }
 
 // AuthServiceConfig holds settings for the external auth (JWT validation) service.

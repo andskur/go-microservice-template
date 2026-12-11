@@ -228,8 +228,14 @@ make test-http           # Ejecutar pruebas del módulo HTTP
 - `http.rate_limit.backend` - `memory` (por réplica, predeterminado) o `redis` (límites compartidos entre réplicas;
   requiere `redis.enabled=true`)
 - `http.rate_limit.fail_open` - Si Redis falla: `true` deja pasar la petición (predeterminado), `false` responde 503; el
-  health check del módulo HTTP falla mientras Redis no responde
-- Se limita por IP del cliente y, si la petición está autenticada, también por ID de usuario
+  health check del módulo HTTP no depende de Redis
+- `http.rate_limit.routes.<nombre>.{rate,period,burst,match}` - Límite por ruta (por `operationId` o `"POST /ruta"`)
+- `http.rate_limit.session.header` / `.cookie` - ID de sesión opcional, limitado además de la IP
+- `http.rate_limit.client_ip_header` (predeterminado `Ali-Cdn-Real-Ip`) - Solo se lee si el par TCP está en
+  `http.rate_limit.trusted_proxies`; `X-Forwarded-For` solo con `http.rate_limit.trust_forwarded_for=true`
+- `http.rate_limit.redis.key_prefix` - Prefijo de las claves en Redis (predeterminado `rl:`)
+- Las respuestas 429 incluyen `Retry-After`
+- Se limita por IP del cliente (y por sesión, si la hay) y, si la petición está autenticada, también por ID de usuario
 
 Para una guía detallada de desarrollo HTTP que incluye agregar nuevos endpoints, autenticación y middleware, consulta [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).
 

@@ -127,10 +127,26 @@ http:
     requests_per_sec: 100.0   # per client IP
     burst: 20
     idle_ttl: "5m"            # evict limiters of idle clients
-    trusted_proxies:          # honor X-Forwarded-For only from these peers
+    client_ip_header: "Ali-Cdn-Real-Ip" # read only from trusted_proxies
+    trusted_proxies:          # direct peers (e.g. the ingress) whose client IP header is honored
       - "10.0.0.0/8"
+    trust_forwarded_for: false # opt-in: also walk X-Forwarded-For from trusted peers
     backend: memory           # memory (per replica) | redis (shared; needs redis.enabled)
     fail_open: true           # redis errors: allow (true) or 503 (false)
+    redis:
+      key_prefix: "rl:"
+    session:                  # optional second key, limited in addition to the IP
+      header: "X-Session-Id"
+      cookie: "cc_sid"
+    routes:                   # per-route limits; unlisted routes use requests_per_sec/burst
+      getUserByEmail:         # matched by swagger operationId (case-insensitive)
+        rate: 10
+        period: "1m"
+        burst: 5
+      users_lookup:           # or by method + swagger path template
+        match: "GET /users"
+        rate: 30
+        period: "1m"
   
   auth_service:
     address: "localhost:9091"
@@ -159,6 +175,13 @@ HTTP_RATE_LIMIT_REQUESTS_PER_SEC=100.0
 HTTP_RATE_LIMIT_BURST=20
 HTTP_RATE_LIMIT_IDLE_TTL="5m"
 HTTP_RATE_LIMIT_TRUSTED_PROXIES="10.0.0.0/8,192.0.2.10"
+HTTP_RATE_LIMIT_CLIENT_IP_HEADER="Ali-Cdn-Real-Ip"
+HTTP_RATE_LIMIT_SESSION_HEADER="X-Session-Id"
+HTTP_RATE_LIMIT_REDIS_KEY_PREFIX="rl:"
+# Per-route keys bind from env only for routes listed in config.RateLimitRoutes()
+# (viper binds env vars for known keys only; names are lowercased):
+HTTP_RATE_LIMIT_ROUTES_GETUSERBYEMAIL_RATE=10
+HTTP_RATE_LIMIT_ROUTES_GETUSERBYEMAIL_PERIOD="1m"
 
 # Auth service
 HTTP_AUTH_SERVICE_ADDRESS="localhost:9091"
@@ -185,14 +208,17 @@ HTTP_AUTH_SERVICE_TIMEOUT="5s"
 | `rate_limit.requests_per_sec` | float64 | 100.0 | Requests per second |
 | `rate_limit.burst` | int | 20 | Burst size |
 | `rate_limit.idle_ttl` | string | "5m" | Evict per-client limiters idle this long |
-| `rate_limit.trusted_proxies` | []string | [] | Proxy IPs/CIDRs whose `X-Forwarded-For` is honored |
+| `rate_limit.trusted_proxies` | []string | [] | Direct peers (IPs/CIDRs) whose client IP header is honored |
+| `rate_limit.client_ip_header` | string | "Ali-Cdn-Real-Ip" | Client IP header, read only from trusted proxies |
+| `rate_limit.trust_forwarded_for` | bool | false | Opt-in: walk `X-Forwarded-For` from trusted proxies |
 | `rate_limit.backend` | string | "memory" | `memory` (per replica) or `redis` (shared across replicas; requires `redis.enabled`) |
 | `rate_limit.fail_open` | bool | true | On Redis errors allow the request (`true`) or return 503 (`false`) |
+| `rate_limit.redis.key_prefix` | string | "rl:" | Prefix of the Redis limiter keys |
+| `rate_limit.session.header` / `.cookie` | string | "" | Optional session id source, limited in addition to the IP |
+| `rate_limit.routes.<name>.rate` / `.period` / `.burst` / `.match` | int / string / int / string | - / "1s" / rate / "" | Per-route limit |
 
-Rate limiting is keyed on the client IP (and, for authenticated requests, also the user ID): the port of the TCP peer is ignored, and
-`X-Forwarded-For` is only used when the peer is a trusted proxy, in which case the client is the
-right-most hop that is not itself a trusted proxy (left-most entries are client-controlled and
-ignored). Health endpoints are exempt.
+Rate limiting is keyed on the client IP (plus the session id, if configured and present, and for authenticated
+requests the user ID). The port of the TCP peer is ignored. Health endpoints are exempt.
 
 ### Health endpoints
 
@@ -579,25 +605,51 @@ http:
     burst: 20                 # Allow burst of 20
 ```
 
-Returns `429 Too Many Requests` when limit exceeded.
+Returns `429 Too Many Requests` with `Retry-After` (whole seconds, rounded up) when the limit is exceeded. Limited
+responses also carry `X-RateLimit-Limit` (the burst) and `X-RateLimit-Remaining`.
 
 **Backends.** `memory` (default) keeps a token bucket per key in each replica. `redis` uses the Redis module's
-client and [go-redis/redis_rate](https://github.com/go-redis/redis_rate) (GCRA, one Lua script call per check) so limits
-hold across replicas. `requests_per_sec`/`burst` mean the same for both (sustained rate, max requests at once).
-`backend: redis` without `redis.enabled: true` fails `Init` with a clear error. Each Redis call is bounded to 500ms.
-When Redis errors, `fail_open: true` (default) lets the request through (a warning is logged at most every 10s) and
-`fail_open: false` returns `503`. The HTTP module `HealthCheck` pings Redis for this backend, so `/health` reports it.
+client and a GCRA Lua script (one atomic call per key check, keys expire on their own, prefixed with
+`redis.key_prefix`, default `rl:`) so limits hold across replicas. Rates mean the same for both (sustained rate, max
+requests at once). `backend: redis` without `redis.enabled: true` fails `Init` with a clear error. Each Redis call is
+bounded to 500ms. When Redis errors, `fail_open: true` (default) lets the request through (a warning is logged at
+most every 10s) and `fail_open: false` returns `503`. The HTTP module `HealthCheck` does **not** check Redis: a Redis
+outage with fail-open must not take pods out of rotation. Redis health is the Redis module's own `HealthCheck`.
 
-**Keys.** Two limits apply:
+**Per-route limits.** `routes.<name>` gives a route its own budget: `rate` requests per `period` (default `1s`), up
+to `burst` at once (default `rate`). A route matches by `match` (`"POST /oracle/{id}"`: method plus the path template
+as written under `paths:` in swagger.yaml, without the basePath) or, without `match`, by the swagger `operationId`
+equal to `<name>` (case-insensitive: viper lowercases keys). Routes without a limit, and unknown paths, share the
+default bucket (`requests_per_sec`/`burst`). Viper only binds env vars for keys it knows, so list your operationIds
+in `config.RateLimitRoutes()` (or call `config.SetRateLimitRouteDefaults`) to set limits from env alone, e.g.
+`HTTP_RATE_LIMIT_ROUTES_CREATESIGNUP_RATE=5` and `HTTP_RATE_LIMIT_ROUTES_CREATESIGNUP_PERIOD=1m`. A registered
+route with `rate: 0` uses the default limit.
 
-1. **Client IP** (`ip:<addr>`) in the middleware chain, for every non-health request. It runs before authentication,
-   so it also protects against floods of invalid tokens.
-2. **User ID** (`user:<uuid>`) for authenticated requests. go-swagger authenticates inside `api.Serve`, after the
+**Client IP behind a CDN.** The client IP resolver (`internal/http/clientip`, reusable by handlers) uses the TCP
+peer, unless the peer is inside `trusted_proxies`; then it reads `client_ip_header` (default `Ali-Cdn-Real-Ip`). A
+header from any other peer is ignored, so clients cannot pick their IP. `X-Forwarded-For` is read only with
+`trust_forwarded_for: true` (right-most hop that is not a trusted proxy). In Kubernetes (CDN -> SLB -> ingress -> pod)
+the pod's peer is the ingress, so:
+
+- set `trusted_proxies` to the ingress pods' CIDR (the pod network the ingress controller runs in), never `0.0.0.0/0`;
+- make the ingress pass `Ali-Cdn-Real-Ip` only for requests from the CDN back-to-origin ranges and strip or overwrite
+  it otherwise (e.g. restrict the API ingress to the CDN source ranges, or clear the header for other sources), since
+  the pod can only check that the header came through the ingress.
+
+**Keys.** Keys include the route bucket (`<route>` = route name or `default`). These limits apply:
+
+1. **Client IP** (`ip:<route>:<addr>`) in the middleware chain, for every non-health request. It runs before
+   authentication, so it also protects against floods of invalid tokens.
+2. **Session id** (`sid:<route>:<sha256>`) when `session.header` or `session.cookie` is set and the request carries
+   one. It is checked in addition to the IP: a missing or spoofed session id never lifts the IP limit, and rotating
+   ids from one IP still hits the IP limit.
+3. **User ID** (`user:<route>:<uuid>`) for authenticated requests. go-swagger authenticates inside `api.Serve`, after the
    middleware chain, so this check is an `APIAuthorizer` wrapper (`internal/http/ratelimit.go`): the go-openapi runtime
    calls it right after a successful authentication with the principal, and its errors keep their HTTP code (429/503).
    Public routes (`security: []`, e.g. health) never reach it.
 
-An authenticated request therefore consumes one token from its IP bucket and one from its user bucket.
+An authenticated request therefore consumes one token from its IP bucket and one from its user bucket. The per-user
+429 also carries `Retry-After` (the API's `ServeError` is wrapped to set it).
 
 ## Authentication
 

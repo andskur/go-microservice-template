@@ -35,9 +35,11 @@ func redisRateLimitConfig(rps float64, burst int, failOpen bool) *config.RateLim
 	}
 }
 
-func newRedisRateLimiter(t *testing.T, cfg *config.RateLimitConfig, client goredis.UniversalClient) *RateLimiter {
+func newRedisRateLimiter(t *testing.T, cfg *config.RateLimitConfig, client goredis.UniversalClient,
+	opts ...RateLimiterOption,
+) *RateLimiter {
 	t.Helper()
-	rl, err := NewRateLimiter(cfg, client)
+	rl, err := NewRateLimiter(cfg, client, opts...)
 	if err != nil {
 		t.Fatalf("NewRateLimiter: %v", err)
 	}
@@ -135,7 +137,7 @@ func TestRedisRateLimit_BackendDown(t *testing.T) {
 				}
 			}
 
-			err := rl.AllowUser(context.Background(), "user-1")
+			err := rl.AllowUser(newTestRequest(http.MethodGet, "/"), "user-1")
 			if tt.failOpen && err != nil {
 				t.Fatalf("AllowUser fail open: %v", err)
 			}
@@ -157,13 +159,14 @@ func TestRateLimiter_AllowUser(t *testing.T) {
 	for name, rl := range backends {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			if err := rl.AllowUser(ctx, "alice-"+name); err != nil {
+			req := newTestRequest(http.MethodGet, "/")
+			if err := rl.AllowUser(req, "alice-"+name); err != nil {
 				t.Fatalf("first: %v", err)
 			}
-			if err := rl.AllowUser(ctx, "alice-"+name); !errors.Is(err, ErrRateLimited) {
+			if err := rl.AllowUser(req, "alice-"+name); !errors.Is(err, ErrRateLimited) {
 				t.Fatalf("second: got %v, want ErrRateLimited", err)
 			}
-			if err := rl.AllowUser(ctx, "bob-"+name); err != nil {
+			if err := rl.AllowUser(req, "bob-"+name); err != nil {
 				t.Fatalf("other user: %v", err)
 			}
 			// User and IP buckets are separate keys.
@@ -172,39 +175,11 @@ func TestRateLimiter_AllowUser(t *testing.T) {
 			}
 			// Unknown user: not limited per user.
 			for i := 0; i < 3; i++ {
-				if err := rl.AllowUser(ctx, ""); err != nil {
+				if err := rl.AllowUser(req, ""); err != nil {
 					t.Fatalf("empty user: %v", err)
 				}
 			}
 		})
-	}
-}
-
-func TestRateLimiter_HealthCheck(t *testing.T) {
-	srv, client := newTestRedis(t)
-	ctx := context.Background()
-
-	var nilLimiter *RateLimiter
-	if err := nilLimiter.HealthCheck(ctx); err != nil {
-		t.Fatalf("nil limiter: %v", err)
-	}
-
-	memory := newRedisRateLimiter(t, &config.RateLimitConfig{Enabled: true, RequestsPerSec: 1, Burst: 1}, client)
-	redis := newRedisRateLimiter(t, redisRateLimitConfig(1, 1, true), client)
-
-	if err := memory.HealthCheck(ctx); err != nil {
-		t.Fatalf("memory backend: %v", err)
-	}
-	if err := redis.HealthCheck(ctx); err != nil {
-		t.Fatalf("redis backend up: %v", err)
-	}
-
-	srv.Close()
-	if err := memory.HealthCheck(ctx); err != nil {
-		t.Fatalf("memory backend must ignore redis: %v", err)
-	}
-	if err := redis.HealthCheck(ctx); err == nil {
-		t.Fatal("redis backend down: expected error")
 	}
 }
 
@@ -250,7 +225,7 @@ func TestNewRateLimiter_Backends(t *testing.T) {
 	if err != nil || rl.Enabled() {
 		t.Fatalf("disabled limiter: rl=%+v err=%v", rl, err)
 	}
-	if err := rl.AllowUser(context.Background(), "u"); err != nil {
+	if err := rl.AllowUser(newTestRequest(http.MethodGet, "/"), "u"); err != nil {
 		t.Fatalf("disabled AllowUser: %v", err)
 	}
 }

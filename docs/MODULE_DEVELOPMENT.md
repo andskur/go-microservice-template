@@ -578,7 +578,8 @@ internal/
   more optional dependencies are added.
 - Consumers must treat a `nil` client as "Redis not available" and degrade gracefully.
 - Example consumer: the HTTP rate limiter (`http.rate_limit.backend: redis`) validates in `Init` that the client is
-  present and includes a Redis `PING` in the HTTP module's `HealthCheck`.
+  present. It does not add Redis to the HTTP module's `HealthCheck`: consumers that degrade gracefully (fail open)
+  must not turn a Redis outage into an unhealthy pod; Redis health is the Redis module's own `HealthCheck`.
 - `Init` fails if `PING` fails; `HealthCheck` runs `PING` (2s timeout when the caller sets none); `Stop` closes the pool
   and is idempotent.
 - Tests use [miniredis](https://github.com/alicebob/miniredis) (in-process, no Docker), including TLS via

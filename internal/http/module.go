@@ -169,14 +169,14 @@ func (m *Module) Stop(ctx context.Context) error {
 	return nil
 }
 
-// HealthCheck returns module health status, including the rate limit
-// backend (Redis) when one is configured.
-func (m *Module) HealthCheck(ctx context.Context) error {
+// HealthCheck returns module health status: whether the server is serving.
+//
+// It deliberately does not check the rate limiter's Redis: with fail_open a
+// Redis outage must not take the pods out of rotation, and readiness reflects
+// the pod's own state. Redis health is reported by the redis module.
+func (m *Module) HealthCheck(_ context.Context) error {
 	if !m.serving.Load() {
 		return errors.New("http server not serving")
-	}
-	if err := m.rateLimiter.HealthCheck(ctx); err != nil {
-		return fmt.Errorf("rate limit backend: %w", err)
 	}
 	return nil
 }
@@ -212,13 +212,15 @@ func (m *Module) initAPI() error {
 
 	// Rate limiting: per client IP in the middleware chain (before auth) and
 	// per user ID after authentication (authorizer), see rateLimitAuthorizer.
-	rateLimiter, err := middlewares.NewRateLimiter(m.config.RateLimit, m.redis)
+	rateLimiter, err := middlewares.NewRateLimiter(m.config.RateLimit, m.redis,
+		middlewares.WithRouteResolver(routeResolver(api.Context())))
 	if err != nil {
 		return fmt.Errorf("rate limit: %w", err)
 	}
 	m.rateLimiter = rateLimiter
 	if rateLimiter.Enabled() {
 		api.APIAuthorizer = rateLimitAuthorizer(api.APIAuthorizer, rateLimiter)
+		api.ServeError = serveErrorWithRetryAfter(api.ServeError)
 	}
 
 	// Build middleware chain

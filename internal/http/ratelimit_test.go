@@ -87,7 +87,7 @@ func TestModule_RateLimitPerUserAcrossIPs(t *testing.T) {
 	}
 }
 
-func TestModule_HealthCheckReportsRedisBackend(t *testing.T) {
+func TestModule_RedisDownFailOpen_HealthUnaffected(t *testing.T) {
 	srv, client := newTestRedisClient(t)
 	ctx := context.Background()
 
@@ -100,14 +100,77 @@ func TestModule_HealthCheckReportsRedisBackend(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = m.Stop(ctx) })
 
-	if err := m.HealthCheck(ctx); err != nil {
-		t.Fatalf("HealthCheck with redis up: %v", err)
-	}
+	srv.Close() // Redis outage
 
-	srv.Close()
-	err := m.HealthCheck(ctx)
-	if err == nil || !strings.Contains(err.Error(), "rate limit backend") {
-		t.Fatalf("HealthCheck with redis down = %v, want rate limit backend error", err)
+	// fail_open: the HTTP module stays healthy (pods stay in rotation) ...
+	if err := m.HealthCheck(ctx); err != nil {
+		t.Fatalf("HealthCheck with redis down = %v, want nil (redis health belongs to the redis module)", err)
+	}
+	// ... and requests are served without limits.
+	for i := 0; i < 3; i++ {
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/users?email=user@example.com", nil)
+		req.RemoteAddr = "198.51.100.1:1000"
+		req.Header.Set("Authorization", "Bearer token")
+		w := httptest.NewRecorder()
+		m.handler.ServeHTTP(w, req)
+		// (The template handler itself answers 503 without a gRPC client.)
+		if w.Code == http.StatusTooManyRequests || strings.Contains(w.Body.String(), "rate limit") {
+			t.Fatalf("request %d with redis down (fail open): got %d %s", i, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestModule_RateLimitPerRouteWithSwaggerRouter(t *testing.T) {
+	tests := map[string]*config.RateLimitRouteConfig{
+		"getuserbyemail": {Rate: 2, Period: "1m"},                      // by operationId
+		"users_lookup":   {Match: "GET /users", Rate: 2, Period: "1m"}, // by method + path template
+	}
+	for name, route := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, client := newTestRedisClient(t)
+			cfg := redisRateLimitHTTPConfig(true)
+			cfg.RateLimit.RequestsPerSec = 1000 // the default limit never bites here
+			cfg.RateLimit.Burst = 1000
+			cfg.RateLimit.Routes = map[string]*config.RateLimitRouteConfig{name: route}
+
+			m := NewModule(cfg, &mockService{}, nil, WithRedis(client))
+			if err := m.Init(context.Background()); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+
+			do := func(remote, path string) *httptest.ResponseRecorder {
+				req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
+				req.RemoteAddr = remote
+				req.Header.Set("Authorization", "Bearer token")
+				w := httptest.NewRecorder()
+				m.handler.ServeHTTP(w, req)
+				return w
+			}
+
+			const users = "/api/v1/users?email=user@example.com"
+			for i := 0; i < 2; i++ {
+				if w := do("198.51.100.1:1", users); w.Code == http.StatusTooManyRequests {
+					t.Fatalf("request %d: got 429", i)
+				}
+			}
+			// The route budget (2/min) is spent by IP in the middleware.
+			w := do("198.51.100.1:1", users)
+			if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "30" {
+				t.Fatalf("IP over route limit: got %d Retry-After %q, want 429 and 30",
+					w.Code, w.Header().Get("Retry-After"))
+			}
+			// From a new IP the per-user check (authorizer) rejects on the
+			// same route budget, also with Retry-After.
+			w = do("198.51.100.2:1", users)
+			if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "30" {
+				t.Fatalf("user over route limit: got %d Retry-After %q, want 429 and 30",
+					w.Code, w.Header().Get("Retry-After"))
+			}
+			// Unknown paths use the default bucket.
+			if w := do("198.51.100.1:1", "/api/v1/nope"); w.Code == http.StatusTooManyRequests {
+				t.Fatalf("unrouted path: got 429")
+			}
+		})
 	}
 }
 
@@ -160,6 +223,16 @@ func TestRateLimitAuthorizer(t *testing.T) {
 				var apiErr oaerrors.Error
 				if !errors.As(err, &apiErr) || int(apiErr.Code()) != want {
 					t.Fatalf("call %d: error = %v, want code %d", i, err, want)
+				}
+
+				// The served error carries Retry-After only for 429.
+				w := httptest.NewRecorder()
+				serveErrorWithRetryAfter(oaerrors.ServeError)(w, req, err)
+				if w.Code != want {
+					t.Fatalf("call %d: served %d, want %d", i, w.Code, want)
+				}
+				if got := w.Header().Get("Retry-After"); (want == 429) != (got != "") {
+					t.Fatalf("call %d: Retry-After = %q for %d", i, got, want)
 				}
 			}
 		})
