@@ -28,7 +28,7 @@ func (r *PostgresRepository) CreateUser(user *models.User) error {
 	// Log ids only: the email and name are personal data and never go to logs.
 	logger.Log().Info("creating user")
 
-	// TODO: accept a context in IRepository methods to propagate request cancellation.
+	// TODO(#54): accept a context in IRepository methods to propagate request cancellation.
 	ctx := context.Background()
 	if _, err := r.db.NewInsert().Model(user).Returning("*").Exec(ctx); err != nil {
 		return fmt.Errorf("insert user into db: %w", err)

@@ -24,6 +24,10 @@ func setDefaults() {
 	viper.SetDefault("database.host", "localhost")
 	viper.SetDefault("database.port", 5432)
 	viper.SetDefault("database.ssl_mode", "disable")
+	viper.SetDefault("database.ssl_root_cert", "") // PEM CA bundle for verify-ca/verify-full; empty = system roots
+	viper.SetDefault("database.dial_timeout", "5s")
+	viper.SetDefault("database.read_timeout", "10s")
+	viper.SetDefault("database.write_timeout", "5s")
 	viper.SetDefault("database.max_open_conns", 25)
 	viper.SetDefault("database.max_idle_conns", 5)
 	viper.SetDefault("database.conn_max_lifetime", 300)

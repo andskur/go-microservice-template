@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"strconv"
 	"time"
 
@@ -88,7 +89,11 @@ func OpenSQLDB(cfg *config.DatabaseConfig) (*sql.DB, error) {
 // TLS is always set explicitly because pgdriver otherwise defaults to TLS without
 // certificate verification.
 func driverOptions(cfg *config.DatabaseConfig) ([]pgdriver.Option, error) {
-	tlsConfig, err := tlsConfigForSSLMode(cfg.SSLMode, cfg.Host)
+	rootCAs, err := loadRootCAs(cfg.SSLRootCert)
+	if err != nil {
+		return nil, err
+	}
+	tlsConfig, err := tlsConfigForSSLMode(cfg.SSLMode, cfg.Host, rootCAs)
 	if err != nil {
 		return nil, err
 	}
@@ -101,13 +106,52 @@ func driverOptions(cfg *config.DatabaseConfig) ([]pgdriver.Option, error) {
 		return nil, errors.New("database host, user and name are required")
 	}
 
-	return []pgdriver.Option{
+	opts := []pgdriver.Option{
 		pgdriver.WithAddr(net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))),
 		pgdriver.WithUser(cfg.User),
 		pgdriver.WithPassword(cfg.Password),
 		pgdriver.WithDatabase(cfg.Name),
 		pgdriver.WithTLSConfig(tlsConfig),
-	}, nil
+	}
+
+	timeouts := []struct {
+		apply func(time.Duration) pgdriver.Option
+		key   string
+		value string
+	}{
+		{key: "dial_timeout", value: cfg.DialTimeout, apply: pgdriver.WithDialTimeout},
+		{key: "read_timeout", value: cfg.ReadTimeout, apply: pgdriver.WithReadTimeout},
+		{key: "write_timeout", value: cfg.WriteTimeout, apply: pgdriver.WithWriteTimeout},
+	}
+	for _, t := range timeouts {
+		if t.value == "" {
+			continue // keep the pgdriver default
+		}
+		d, err := time.ParseDuration(t.value)
+		if err != nil || d <= 0 {
+			return nil, fmt.Errorf("%s must be a positive duration (e.g. \"5s\"), got %q", t.key, t.value)
+		}
+		opts = append(opts, t.apply(d))
+	}
+
+	return opts, nil
+}
+
+// loadRootCAs reads a PEM CA bundle (database.ssl_root_cert). An empty path
+// returns nil, which means the system roots are used.
+func loadRootCAs(path string) (*x509.CertPool, error) {
+	if path == "" {
+		return nil, nil //nolint:nilnil // nil pool selects the system roots.
+	}
+	pem, err := os.ReadFile(path) //nolint:gosec // path comes from operator config, not user input.
+	if err != nil {
+		return nil, fmt.Errorf("read ssl_root_cert: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("ssl_root_cert %s: no PEM certificates found", path)
+	}
+	return pool, nil
 }
 
 // applyPoolSettings configures the database/sql connection pool.
@@ -120,7 +164,16 @@ func applyPoolSettings(db *sql.DB, cfg *config.DatabaseConfig) {
 // tlsConfigForSSLMode maps libpq-style sslmode values to a TLS configuration.
 // Supported: disable, require (encrypt, no certificate verification),
 // verify-ca (verify the chain, not the host name) and verify-full.
-func tlsConfigForSSLMode(mode, host string) (*tls.Config, error) {
+// rootCAs (database.ssl_root_cert) replaces the system roots for verify-ca and
+// verify-full; it is rejected for the other modes, which do not verify anything.
+func tlsConfigForSSLMode(mode, host string, rootCAs *x509.CertPool) (*tls.Config, error) {
+	switch mode {
+	case "", "disable", "require":
+		if rootCAs != nil {
+			return nil, fmt.Errorf("ssl_root_cert requires ssl_mode verify-ca or verify-full, got %q", mode)
+		}
+	}
+
 	switch mode {
 	case "", "disable":
 		return nil, nil //nolint:nilnil // nil TLS config disables TLS in pgdriver.
@@ -133,29 +186,32 @@ func tlsConfigForSSLMode(mode, host string) (*tls.Config, error) {
 		return &tls.Config{
 			MinVersion:         tls.VersionTLS12,
 			InsecureSkipVerify: true, //nolint:gosec // chain is verified in VerifyConnection; only the host name check is skipped.
-			VerifyConnection:   verifyChainOnly,
+			VerifyConnection:   verifyChainOnly(rootCAs),
 		}, nil
 	case "verify-full":
-		return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host}, nil
+		return &tls.Config{MinVersion: tls.VersionTLS12, ServerName: host, RootCAs: rootCAs}, nil
 	default:
 		return nil, fmt.Errorf("unsupported ssl_mode %q (use disable, require, verify-ca or verify-full)", mode)
 	}
 }
 
-// verifyChainOnly verifies the server certificate chain against the system roots
-// without checking the host name (libpq sslmode=verify-ca semantics).
-func verifyChainOnly(cs tls.ConnectionState) error {
-	if len(cs.PeerCertificates) == 0 {
-		return errors.New("server presented no certificate")
+// verifyChainOnly returns a check that verifies the server certificate chain against
+// roots (nil = system roots) without checking the host name (libpq sslmode=verify-ca).
+func verifyChainOnly(roots *x509.CertPool) func(tls.ConnectionState) error {
+	return func(cs tls.ConnectionState) error {
+		if len(cs.PeerCertificates) == 0 {
+			return errors.New("server presented no certificate")
+		}
+		intermediates := x509.NewCertPool()
+		for _, cert := range cs.PeerCertificates[1:] {
+			intermediates.AddCert(cert)
+		}
+		opts := x509.VerifyOptions{Roots: roots, Intermediates: intermediates}
+		if _, err := cs.PeerCertificates[0].Verify(opts); err != nil {
+			return fmt.Errorf("verify server certificate: %w", err)
+		}
+		return nil
 	}
-	intermediates := x509.NewCertPool()
-	for _, cert := range cs.PeerCertificates[1:] {
-		intermediates.AddCert(cert)
-	}
-	if _, err := cs.PeerCertificates[0].Verify(x509.VerifyOptions{Intermediates: intermediates}); err != nil {
-		return fmt.Errorf("verify server certificate: %w", err)
-	}
-	return nil
 }
 
 // Start begins module operation (no-op for repository).
