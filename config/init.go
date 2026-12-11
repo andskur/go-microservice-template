@@ -39,14 +39,19 @@ func setDefaults() {
 	viper.SetDefault("grpc.max_send_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.max_recv_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.num_stream_workers", 0)
+	setTLSDefaults("grpc.tls", grpcServerTLSDefaults)
 
-	// gRPC Client module defaults
+	// Named gRPC clients (grpc_clients.<name>.*) get their defaults per name in
+	// RegisterGRPCClients, once the names are known from the config file and env.
+
+	// Legacy single gRPC client (deprecated, see Scheme.GRPCClient)
 	viper.SetDefault("grpc_client.enabled", false)
 	viper.SetDefault("grpc_client.address", "localhost:9090")
 	viper.SetDefault("grpc_client.timeout", "30s")
 	viper.SetDefault("grpc_client.keep_alive.time", "10s")
 	viper.SetDefault("grpc_client.keep_alive.timeout", "1s")
 	viper.SetDefault("grpc_client.keep_alive.permit_without_stream", true)
+	setTLSDefaults("grpc_client.tls", clientTLSDefaults)
 
 	// HTTP module defaults
 	viper.SetDefault("http.enabled", false)
@@ -56,6 +61,13 @@ func setDefaults() {
 	viper.SetDefault("http.swagger_spec", "./api/swagger.yaml")
 	viper.SetDefault("http.mock_auth", false)
 	viper.SetDefault("http.admin_emails", []string{})
+
+	// Health port defaults (plaintext probes for Kubernetes; env HEALTH_ENABLED, HEALTH_PORT)
+	viper.SetDefault("health.enabled", false)
+	viper.SetDefault("health.host", "0.0.0.0")
+	viper.SetDefault("health.port", 8081)
+	viper.SetDefault("health.shutdown_delay", "0s")
+	viper.SetDefault("health.readiness_exempt", []string{})
 
 	// CORS defaults
 	viper.SetDefault("http.cors.enabled", true)
@@ -78,7 +90,7 @@ func setDefaults() {
 	// WebSocket module defaults
 	viper.SetDefault("websocket.enabled", false)
 	viper.SetDefault("websocket.host", "0.0.0.0")
-	viper.SetDefault("websocket.port", 8081)
+	viper.SetDefault("websocket.port", 8082)
 	viper.SetDefault("websocket.timeout", "30s")
 	viper.SetDefault("websocket.read_buffer_size", 1024)
 	viper.SetDefault("websocket.write_buffer_size", 1024)
@@ -106,4 +118,25 @@ func setDefaults() {
 	viper.SetDefault("redis.tls.ca_file", "")
 	viper.SetDefault("redis.tls.server_name", "")
 	viper.SetDefault("redis.require_on_start", true) // false: start even if Redis is down (reconnects lazily)
+
+	// NATS JetStream module defaults
+	viper.SetDefault("nats.enabled", false)
+	viper.SetDefault("nats.url", "nats://localhost:4222")
+	viper.SetDefault("nats.name", "microservice-template")
+	// Auth keys need defaults too: AutomaticEnv only resolves keys viper already
+	// knows, so without them NATS_USER/NATS_PASSWORD/... never reach the config.
+	viper.SetDefault("nats.user", "")
+	viper.SetDefault("nats.password", "")
+	viper.SetDefault("nats.token", "")
+	viper.SetDefault("nats.creds_file", "")
+	viper.SetDefault("nats.tls.ca_file", "")   // empty = system CA pool
+	viper.SetDefault("nats.tls.cert_file", "") // client cert for mTLS (with key_file)
+	viper.SetDefault("nats.tls.key_file", "")
+	viper.SetDefault("nats.connect_timeout", "5s")
+	viper.SetDefault("nats.reconnect_wait", "2s")
+	viper.SetDefault("nats.max_reconnects", -1) // reconnect forever
+	viper.SetDefault("nats.publish_timeout", "5s")
+	viper.SetDefault("nats.publish_retries", 3)
+	viper.SetDefault("nats.publish_retry_wait", "200ms")
+	viper.SetDefault("nats.nak_delay", "5s")
 }

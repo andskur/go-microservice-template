@@ -1,4 +1,8 @@
-// Package mock provides mock implementation of grpcclient.IClient for testing.
+// Package mock provides a mock implementation of grpcclient.IClient for testing.
+//
+// Generated stubs fetched with grpcclient.Client are interfaces themselves
+// (e.g. waitlistv1.WaitlistServiceClient), so handlers that take them can be
+// tested with a hand-written fake of that interface; no connection is needed.
 package mock
 
 import (
@@ -19,43 +23,6 @@ type GRPCClient struct {
 
 // Ensure GRPCClient implements grpcclient.IClient interface.
 var _ grpcclient.IClient = (*GRPCClient)(nil)
-
-// Name returns the module identifier.
-func (m *GRPCClient) Name() string {
-	return "mock-grpc-client"
-}
-
-// Init is a no-op for mock.
-func (m *GRPCClient) Init(ctx context.Context) error {
-	if ctx != nil {
-		return ctx.Err()
-	}
-	return nil
-}
-
-// Start is a no-op for mock.
-func (m *GRPCClient) Start(ctx context.Context) error {
-	if ctx != nil {
-		return ctx.Err()
-	}
-	return nil
-}
-
-// Stop is a no-op for mock.
-func (m *GRPCClient) Stop(ctx context.Context) error {
-	if ctx != nil {
-		return ctx.Err()
-	}
-	return nil
-}
-
-// HealthCheck is a no-op for mock.
-func (m *GRPCClient) HealthCheck(ctx context.Context) error {
-	if ctx != nil {
-		return ctx.Err()
-	}
-	return nil
-}
 
 // GetUserByEmail calls the mock function if set.
 func (m *GRPCClient) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {

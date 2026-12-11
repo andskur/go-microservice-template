@@ -39,7 +39,7 @@ A minimal Go microservice template with Cobra/Viper CLI wiring, ldflags-driven v
 - Version metadata injected via ldflags (`pkg/version`).
 - Structured logging via `pkg/logger` singleton.
 - Makefile targets for build/run/lint/test/tidy/update/generate-api.
-- CI pipeline: lint/test/build on PRs and `main`; release pipeline auto-tags on `main` and publishes a GitHub release (source-only).
+- CI pipeline: lint/test/build on PRs and `main`; release pipeline auto-tags `vX.Y.Z` on `main`, publishes a GitHub release and, when a registry is configured, pushes the image under the same tag.
 - Tests included for CLI wiring, config defaults, versioning, logger singleton, helpers, HTTP and gRPC modules.
 - Rename-friendly: single placeholder name with automated `make rename` target.
 
@@ -54,9 +54,11 @@ go-microservice-template/
 ├── internal/
 │   ├── application.go          # App wiring + module registration
 │   ├── grpc/                   # gRPC module (server, interceptors)
+│   ├── health/                 # Plaintext health port (Kubernetes probes)
 │   ├── http/                   # HTTP module (handlers, middleware, auth)
 │   ├── module/                 # Module interface/manager
 │   ├── redis/                  # Redis client module (optional)
+│   ├── nats/                   # NATS JetStream module (optional)
 │   ├── repository/             # Repository module (optional)
 │   ├── service/                # Business logic module
 │   └── models/                 # Domain models/enums
@@ -87,9 +89,11 @@ The template includes configuration placeholders for common modules:
 | Service | Business logic orchestrator (optional deps) | n/a | ✅ Implemented (always registered; repository optional) |
 | HTTP | HTTP REST API server with Swagger/OpenAPI | `http` | ✅ Implemented (enabled when `http.enabled` is true) |
 | gRPC Server | gRPC API server | `grpc` | ✅ Implemented (enabled when `grpc.enabled` is true) |
-| gRPC Client | External service client for microservice communication | `grpc_client` | ✅ Implemented (enabled when `grpc_client.enabled` is true) |
+| gRPC Clients | Named clients for calling peer services, one module per client | `grpc_clients.<name>` | ✅ Implemented (none by default; a client is on once its address is set) |
 | WebSocket | WebSocket server with pub/sub and rooms | `websocket` | ✅ Implemented (enabled when `websocket.enabled` is true) |
 | Redis | Redis client (go-redis v9) injected into service and HTTP | `redis` | ✅ Implemented (enabled when `redis.enabled` is true) |
+| NATS JetStream | Jobs and events: streams, retrying publisher, durable pull-consumer workers | `nats` | ✅ Implemented (enabled when `nats.enabled` is true) |
+| Health port | Plaintext liveness/readiness probes for Kubernetes | `health` | ✅ Implemented (enabled when `health.enabled` is true) |
 
 ### Enabling Modules
 
@@ -235,30 +239,77 @@ For detailed HTTP development guide including adding new endpoints, authenticati
 
 ### gRPC Client Setup
 
-The gRPC client module enables communication with external gRPC microservices. HTTP handlers use the client to fetch data from external services, making this template ideal for gateway/BFF (Backend for Frontend) patterns.
+The gRPC client module lets a service call any number of peer gRPC services, each through a **named client** (for example a gateway calling `waitlist`, `oracle` and `notifications`). HTTP handlers or services get a typed client by name, making this template a good fit for gateway/BFF (Backend for Frontend) patterns.
 
 **Architecture Overview:**
-- **Hybrid approach**: Pure gRPC client in `pkg/userservice/` (proto types only) + module wrapper in `internal/grpcclient/` (conversions + lifecycle)
-- **HTTP integration**: HTTP handlers receive grpcClient as dependency and use it to fetch from external services
+- **One module per client**: every client under `grpc_clients.<name>` is its own module `grpc-client:<name>` (one connection, its own Init/Stop and health check in the module manager and in `/health`).
+- **Typed lookup by name**: `grpcclient.Client(app.GRPCClients(), "waitlist", waitlistv1.NewWaitlistServiceClient)` returns a `waitlistv1.WaitlistServiceClient` on that client's connection, or `grpcclient.ErrClientNotConfigured`.
+- **Example domain client**: `grpcclient.UserClient` wraps the pure client in `pkg/userservice/` (proto types only) and converts to `internal/models`; the HTTP example uses the client named `users`.
 - **Service independence**: Service layer remains focused on local business logic only
 
-**Enable gRPC client:**
+**Enable clients** (off by default; declaring an address switches a client on):
 ```bash
-export GRPC_CLIENT_ENABLED=true
-export GRPC_CLIENT_ADDRESS="user-service:9090"
-export GRPC_CLIENT_TIMEOUT="30s"
+export GRPC_CLIENTS_WAITLIST_ADDRESS="waitlist:9090"
+export GRPC_CLIENTS_ORACLE_ADDRESS="oracle:9090"
+export GRPC_CLIENTS_ORACLE_TIMEOUT="10s"
 
 # Run the service
 make run
 ```
 
-**Configuration options:**
-- `grpc_client.enabled` - Enable/disable client (default: false)
-- `grpc_client.address` - External service address (default: "localhost:9090")
-- `grpc_client.timeout` - Request timeout (default: "30s")
-- `grpc_client.keep_alive.time` - Keep-alive ping interval (default: "10s")
-- `grpc_client.keep_alive.timeout` - Keep-alive timeout (default: "1s")
-- `grpc_client.keep_alive.permit_without_stream` - Send pings without streams (default: true)
+Or in a config file:
+```yaml
+grpc_clients:
+  waitlist:
+    address: waitlist:9090
+  oracle:
+    address: oracle:9090
+    timeout: 10s
+```
+
+**Configuration options** (per client; env `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_ORACLE_KEEP_ALIVE_TIME`):
+- `grpc_clients.<name>.address` - Peer address (required)
+- `grpc_clients.<name>.enabled` - Switch a declared client off with `false` (default: true)
+- `grpc_clients.<name>.timeout` - Upper limit for each unary call; an earlier caller deadline is kept (default: "30s"; "0s" = none)
+- `grpc_clients.<name>.keep_alive.time` - Keep-alive ping interval (default: "10s")
+- `grpc_clients.<name>.keep_alive.timeout` - Keep-alive timeout (default: "1s")
+- `grpc_clients.<name>.keep_alive.permit_without_stream` - Send pings without streams (default: true)
+
+Client names are lowercase letters, digits and `_`, starting with a letter (`^[a-z][a-z0-9_]*$`) and not ending in `_keep_alive` or `_tls`, so they map to env names unambiguously. An unknown field stops startup with an error, both in env (e.g. a typo like `GRPC_CLIENTS_WAITLIST_ADDR`) and in the config file (e.g. `grpc_clients.waitlist.timout`, or `grpc_clients.waitlist.tls.bogus` / `GRPC_CLIENTS_WAITLIST_TLS_BOGUS`). Connections are plaintext unless `tls.enabled` is set (see TLS / mTLS below). The health check reports a client as unhealthy only when it is not initialized or shut down, not while the peer is unreachable, so one peer being down does not take this service out of rotation; calls fail with `Unavailable` instead.
+
+**Using a client:**
+```go
+// internal/application.go, after the client modules are initialized
+waitlist, err := grpcclient.Client(app.grpcClients, "waitlist", waitlistv1.NewWaitlistServiceClient)
+if err != nil {
+    return fmt.Errorf("waitlist client: %w", err) // or treat as optional
+}
+httpModule := httpmod.NewModule(app.config.HTTP, app.svc, waitlist)
+```
+
+**Migrating from `grpc_client`:** the single `grpc_client.*` block (`GRPC_CLIENT_ENABLED`, `GRPC_CLIENT_ADDRESS`, ...) still works but is deprecated: when enabled it is registered as the named client `users` (unless `grpc_clients.users` is also set, which wins) and a warning is logged. Replace `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` with `GRPC_CLIENTS_USERS_ADDRESS=x` (and `GRPC_CLIENT_<FIELD>` with `GRPC_CLIENTS_USERS_<FIELD>`). In code, `grpcclient.NewModule(cfg)` is now `grpcclient.NewModule(name, cfg)`; `grpcclient.IClient` no longer has lifecycle methods (the `Module` has them) and is implemented by `grpcclient.UserClient`. The module name, which is also the health check key, changes from `grpc-client` to `grpc-client:users` (one `grpc-client:<name>` per client); update anything that matches on it, such as alerts or `/health` consumers.
+
+**TLS / mTLS (server and clients):**
+
+Plaintext is the default. The gRPC server (`grpc.tls`), the single client (`grpc_client.tls`) and each
+named client (`grpc_clients.<name>.tls`) accept the same block:
+
+- `tls.enabled` (default: false)
+- `tls.cert_file`, `tls.key_file` - PEM certificate and key (required for the server; client certificate for mTLS)
+- `tls.ca_file` - CA bundle to verify the peer (clients fall back to system roots when empty)
+- `tls.require_client_cert` - server only (default: true); requires `ca_file`
+- `tls.server_name` - clients only; expected server name (default: host of `address`)
+- `tls.reload_interval` - how often files are re-checked on handshake (default: "30s")
+
+```bash
+export GRPC_TLS_ENABLED=true
+export GRPC_TLS_CERT_FILE=/etc/tls/tls.crt GRPC_TLS_KEY_FILE=/etc/tls/tls.key GRPC_TLS_CA_FILE=/etc/tls/ca.crt
+export GRPC_CLIENTS_BILLING_TLS_ENABLED=true GRPC_CLIENTS_BILLING_TLS_CA_FILE=/etc/tls/ca.crt
+```
+
+Certificates and the CA bundle are reloaded from disk when they change (cert-manager rotation, secret
+symlink swaps), so new handshakes use them without a restart. TLS 1.2 is the minimum. Invalid settings
+fail at startup, and so do unknown keys under `grpc_clients.<name>.tls`, `grpc.tls` and `grpc_client.tls` (file and env). See [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
 
 **Handler integration patterns:**
 
@@ -288,8 +339,7 @@ user, err := h.grpcClient.GetUserByEmail(ctx, email)
 # Requires external user-service running on configured address
 export HTTP_ENABLED=true
 export HTTP_MOCK_AUTH=true
-export GRPC_CLIENT_ENABLED=true
-export GRPC_CLIENT_ADDRESS="user-service:9090"
+export GRPC_CLIENTS_USERS_ADDRESS="user-service:9090"
 
 make run
 
@@ -299,7 +349,7 @@ curl -H "Authorization: Bearer test-token" \
 ```
 
 **Error handling:**
-- Returns **503 Service Unavailable** when grpcClient is not configured
+- Returns **503 Service Unavailable** when the `users` client is not configured
 - Maps gRPC errors: `not found` → 404, `invalid input` → 400, `unavailable` → 503
 
 For detailed gRPC development guide including adding new services and proto definitions, see [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md).
@@ -312,7 +362,7 @@ The WebSocket module provides real-time bidirectional communication with pub/sub
 ```bash
 export WEBSOCKET_ENABLED=true
 export WEBSOCKET_HOST=0.0.0.0
-export WEBSOCKET_PORT=8081
+export WEBSOCKET_PORT=8082
 
 # Run the service
 make run
@@ -321,7 +371,7 @@ make run
 **Configuration options:**
 - `websocket.enabled` - Enable/disable WebSocket server (default: false)
 - `websocket.host` - Server host (default: 0.0.0.0)
-- `websocket.port` - Server port (default: 8081)
+- `websocket.port` - Server port (default: 8082)
 - `websocket.max_message_size` - Max message size in bytes (default: 512000)
 - `websocket.limits.max_connections` - Global connection limit (default: 0 = unlimited)
 - `websocket.limits.max_connections_per_room` - Per-room limit (default: 0 = unlimited)
@@ -332,7 +382,7 @@ make run
 npm install -g wscat
 
 # Connect
-wscat -c ws://localhost:8081/ws
+wscat -c ws://localhost:8082/ws
 
 # Subscribe to a room
 > {"type":"subscribe","room":"notifications"}
@@ -354,7 +404,7 @@ wscat -c ws://localhost:8081/ws
 
 **Health endpoint:**
 ```bash
-curl http://localhost:8081/health
+curl http://localhost:8082/health
 # Returns: {"status":"healthy","clients":5,"rooms":2}
 ```
 
@@ -397,6 +447,97 @@ make run
 
 Single-node client only (no Sentinel/Cluster); there is no option to skip certificate verification, use `redis.tls.ca_file`
 for private CAs.
+
+### NATS JetStream Setup
+
+Optional module for background jobs and events (`internal/nats`, off by default). Start a local server with
+`docker compose up -d nats` (JetStream enabled, monitoring on `:8222`).
+
+On `Init` it connects and creates or updates the streams and durable pull consumers listed in config. It provides
+`Publish(ctx, subject, data, opts...)` (stream ack, retries with backoff, `Nats-Msg-Id` dedup) and
+`RegisterHandler(stream, durable, handler)` for workers: `nil` → Ack, error → Nak with delay (consumer `backoff` or
+`nak_delay`), `nats.Permanent(err)`/panic or `max_deliver` reached → Term. Trace context travels in message headers
+via the global OTel propagator. `Stop` stops consuming and waits for in-flight handlers. Health reflects the module's
+own state (fails before Init or once the connection is closed, not during a temporary reconnect); `Ping(ctx)` checks
+server reachability. Set at most one auth method; prefer `creds_file`. URLs are logged with userinfo redacted.
+`EnsureStream`/`EnsureConsumer` create streams and
+consumers from a service's own config keys (e.g. env-prefixed names). Messages should carry ids only; the worker loads
+the rest from the database.
+
+| Key | Env | Default |
+|-----|-----|---------|
+| `nats.enabled` | `NATS_ENABLED` | `false` |
+| `nats.url` (comma-separated) | `NATS_URL` | `nats://localhost:4222` |
+| `nats.name` | `NATS_NAME` | `microservice-template` |
+| `nats.user` / `nats.password` / `nats.token` / `nats.creds_file` (one method) | `NATS_USER` / `NATS_PASSWORD` / `NATS_TOKEN` / `NATS_CREDS_FILE` | empty |
+| `nats.tls.ca_file` / `nats.tls.cert_file` / `nats.tls.key_file` | `NATS_TLS_CA_FILE` / `NATS_TLS_CERT_FILE` / `NATS_TLS_KEY_FILE` | empty (system CAs, no client cert) |
+| `nats.connect_timeout` / `nats.reconnect_wait` | `NATS_CONNECT_TIMEOUT` / `NATS_RECONNECT_WAIT` | `5s` / `2s` |
+| `nats.max_reconnects` | `NATS_MAX_RECONNECTS` | `-1` (forever) |
+| `nats.publish_timeout` / `nats.publish_retries` / `nats.publish_retry_wait` | `NATS_PUBLISH_TIMEOUT` / `NATS_PUBLISH_RETRIES` / `NATS_PUBLISH_RETRY_WAIT` | `5s` / `3` / `200ms` |
+| `nats.nak_delay` | `NATS_NAK_DELAY` | `5s` |
+| `nats.streams[]`: `name`, `subjects`, `retention`, `max_age`, `storage`, `replicas`, `duplicates` | config file only | none |
+| `nats.consumers[]`: `stream`, `durable`, `filter_subject`, `ack_wait`, `max_deliver`, `backoff`, `max_ack_pending`, `workers` | config file only | none |
+
+Publishing after a DB commit is lost if the process dies between commit and publish; use a transactional outbox when
+that matters. See [docs/NATS_GUIDE.md](./docs/NATS_GUIDE.md) for config examples, wiring and handler usage.
+
+### Health Port (Kubernetes probes)
+
+A small plaintext HTTP server just for the kubelet's liveness and readiness probes. It runs its own `http.Server`, separate from the HTTP API module, so probes keep working when gRPC and the HTTP API use mTLS (the kubelet can't present a client certificate). It serves nothing else: **don't put this port in the Kubernetes Service.**
+
+**Enable it:**
+```bash
+export HEALTH_ENABLED=true
+export HEALTH_PORT=8081       # default
+make run
+
+curl -i http://localhost:8081/health   # liveness
+curl -i http://localhost:8081/ready    # readiness
+```
+
+| Endpoint | 200 when | 503 when |
+|----------|----------|----------|
+| `GET /health` (liveness) | the process runs, including the shutdown drain | never (it stops answering when the listener closes, last in shutdown) |
+| `GET /ready` (readiness) | every module's `HealthCheck` passes | a module fails, or shutdown has begun |
+
+Bodies are small JSON with no error details (those go to the log):
+```json
+{"modules":{"grpc":"ok","health":"ok","http":"ok","repository":"failing","service":"ok"},"status":"failing"}
+```
+
+Readiness reflects **this pod's own state**, never upstream health. The gRPC client module reports healthy unless it's shut down, so a peer being down doesn't take every caller out of rotation. A module whose outage shouldn't fail `/ready` either (e.g. Redis behind a fail-open rate limiter) can implement `ReadinessExempter` or be listed in `health.readiness_exempt`: its status still shows as `failing_exempt`, but `/ready` stays 200.
+
+The health module is registered first, so it **starts first and stops last**. On shutdown `/ready` turns 503 before any other module stops; with `health.shutdown_delay` set, the app then waits that long (transports still serving) so the pod leaves the Service endpoints before its listeners close.
+
+**Configuration options:**
+- `health.enabled` / `HEALTH_ENABLED` - Enable the health port (default: false)
+- `health.host` / `HEALTH_HOST` - Bind address (default: 0.0.0.0; the kubelet probes the pod IP)
+- `health.port` / `HEALTH_PORT` - Port (default: 8081)
+- `health.shutdown_delay` / `HEALTH_SHUTDOWN_DELAY` - Time `/ready` reports 503 before modules stop (default: 0s; e.g. `5s`; at most 30s). The modules then get their own 30s to stop, so set the pod's `terminationGracePeriodSeconds` above `shutdown_delay` + 30s.
+- `health.readiness_exempt` / `HEALTH_READINESS_EXEMPT` - Module names whose failure doesn't fail `/ready` (default: none; env as a comma list: `redis,nats`)
+
+Server timeouts are tight: 2s to read a request, 5s to write, and 1s for the module checks, which run concurrently. A check still running after 1s counts as failing (and an exempt one still doesn't fail `/ready`), so `/ready` answers in about 1s even when a module hangs. A probe `timeoutSeconds` of 2 is enough.
+
+> The WebSocket module defaults to port 8082, so it doesn't clash with the health port.
+
+**Kubernetes probe example:**
+```yaml
+ports:
+  - name: health
+    containerPort: 8081   # not listed in the Service
+livenessProbe:
+  httpGet: { path: /health, port: health }
+  periodSeconds: 10
+  timeoutSeconds: 2
+  failureThreshold: 3
+readinessProbe:
+  httpGet: { path: /ready, port: health }
+  periodSeconds: 5
+  timeoutSeconds: 2
+  failureThreshold: 2
+```
+
+See [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) for how module health checks feed the probes.
 
 ### Adding Custom Modules
 
@@ -562,7 +703,41 @@ This is a basic, generic Go microservice template designed to provide a clear st
 ## CI/CD
 - Workflows: `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
   - CI (`ci.yml`): on PRs and `main`, with Go 1.26 and actions pinned by commit SHA, runs `make generate`, a `go mod tidy` check, swagger/buf validation, `make lint`, `make test` (race), `make build` and `make vuln`; a second job builds the Docker image (not published) and smoke-tests `/health`.
-  - Release (`release.yml`): on `main`, reruns generate/lint/test/build/vuln, determines next incremental tag (`v1`, `v2`, …), pushes the tag, and creates a GitHub release with autogenerated notes (source-only). Uses `GITHUB_TOKEN`; no extra secrets needed.
+  - Release (`release.yml`): on `main`, reruns generate/lint/test/build/vuln, computes the next semver tag `vX.Y.Z` from conventional commits (rules below; first release `v1.0.0`), pushes the tag and creates a GitHub release with autogenerated notes. It can then push the Docker image and bump a GitOps deploy repo; both are optional (see below). Without extra configuration it uses only `GITHUB_TOKEN` and the release is source-only.
+
+### Version bump rules
+`scripts/semver-bump.sh` reads the full messages of all commits since the last tag (`git log --format=%B`), not only the subjects. With squash merges the subject is the PR title (`SF-146: ...`), and GitHub lists the squashed commits in the body as `* feat(x): ...` lines. A conventional prefix counts at the start of any line, with or without a leading `* `:
+
+- **major**: a line `type!:` or `type(scope)!:` with a lower-case type (e.g. `* feat(config)!: ...`), or a footer line that starts with `BREAKING CHANGE: ` / `BREAKING-CHANGE: ` (upper case). The words mid-line, e.g. in a sentence about the footer, do not count.
+- **minor**: a line `feat:` / `feat(scope):` (`feature` and any case also count).
+- **patch**: anything else, including a PR title alone.
+
+Recommended repository setting (Settings → General → Pull Requests → Allow squash merging): default commit message **"Pull request title and commit details"** (API: `squash_merge_commit_title=PR_TITLE`, `squash_merge_commit_message=COMMIT_MESSAGES`). The subject is then always the `SF-xxx: ...` PR title, and the body lists the branch's commits as `* type: ...` lines, which decide the bump. If you edit the body when merging, keep at least one conventional line in it. `scripts/test-semver.sh` covers these cases with fixtures; the release job runs it before tagging, and you can run it locally with `bash scripts/test-semver.sh`.
+
+### Releases and images
+After the GitHub release, the `image` job builds the image from the `Dockerfile` (linux/amd64) at the release tag with `--build-arg VERSION=vX.Y.Z`, runs `<image> --version` and fails if it does not report `vX.Y.Z`, then pushes it as `<REGISTRY>/<REGISTRY_NAMESPACE>/<IMAGE_NAME>:vX.Y.Z`. The build runs `make build` inside the Dockerfile with the repository's `.git` in the context, so the binary gets the same version ldflags as a local build: tag `vX.Y.Z` (from `VERSION`), commit, branch `main`, origin URL and build date. `Release` is the tag too, so use that value as the Sentry release. The image carries the OCI labels `title`, `version`, `revision`, `created`, `source`, `url`, plus `description` and `licenses` when the GitHub repository has them.
+
+Set these under Settings → Secrets and variables → Actions, on the repository or the organisation:
+
+| Name | Kind | Required | Meaning |
+| --- | --- | --- | --- |
+| `REGISTRY` | variable | for image push | Registry host, e.g. an Alibaba ACR EE instance `myinstance-registry.eu-west-3.cr.aliyuncs.com`, `ghcr.io` |
+| `REGISTRY_NAMESPACE` | variable | for image push | Namespace / organisation in the registry |
+| `REGISTRY_USERNAME` | secret | for image push | Registry login |
+| `REGISTRY_PASSWORD` | secret | for image push | Registry password or token |
+| `IMAGE_NAME` | variable | no | Repository name in the registry; default: the GitHub repository name |
+| `DEPLOY_REPO` | variable | for GitOps bump | `owner/repo` of the deploy repository |
+| `DEPLOY_TOKEN` | secret | for GitOps bump | Token with contents write access to `DEPLOY_REPO` (fine-grained PAT or GitHub App token) |
+| `DEPLOY_ENV` | variable | no | Environment folder; default `staging` |
+| `DEPLOY_SERVICE` | variable | no | Service folder; default: `IMAGE_NAME` |
+| `DEPLOY_VALUES_PATH` | variable | no | Full path of the values file; default `<DEPLOY_ENV>/<DEPLOY_SERVICE>/values.yaml` |
+| `DEPLOY_BRANCH` | variable | no | Branch of the deploy repo; default: its default branch |
+
+- If any of the four registry settings is missing, the `image` job skips the push with a notice in the run summary, and the release stays tag + GitHub release only. This is how the template's own repository runs.
+- The `deploy` job runs only after a successful push. When no image was pushed it does not run at all (the `image` job's notice covers it). When the image was pushed but `DEPLOY_REPO` or `DEPLOY_TOKEN` is unset, it skips with its own notice. Otherwise it sets `image.tag` to `vX.Y.Z` in the values file (with `yq`), commits `chore(<service>): deploy vX.Y.Z to <env>` and pushes, refetching and retrying up to 3 times if the branch moved. A GitOps tool (e.g. Argo CD) watching that repo then rolls out the new tag.
+- The values file must already exist and already have an `image.tag` key; the job fails rather than add one the chart would ignore. `yq -i` rewrites the whole file, so blank lines or quoting may change on the first bump: check it once against your deploy repo.
+- Re-running an old release run re-pushes that image and sets that older tag in the deploy repo, i.e. it rolls staging back. "Re-run all jobs" on the latest run is safe: if the commit already carries a release tag, `prepare` reuses it instead of tagging the commit again.
+- This job bumps staging only. Production is promoted by a PR in the deploy repo that copies the tag from staging, merged after checking staging; don't point `DEPLOY_ENV` at production.
 - Branch protection (recommended): require the CI checks to pass before merging to `main` and limit direct pushes.
 
 ## Code generation
@@ -574,6 +749,7 @@ This is a basic, generic Go microservice template designed to provide a clear st
 ## Docker
 - `docker build .` builds from a clean checkout: the builder stage (golang 1.26, pinned by digest) installs the pinned tools, runs `make generate` and `make build`; the runtime image is `scratch` running as an unprivileged user.
 - Example: `docker run -p 8080:8080 -e HTTP_ENABLED=true <image>` then `curl localhost:8080/health`.
+- Version: the binary's version tag comes from `git describe` when `.git` is in the build context; override it with `docker build --build-arg VERSION=v1.2.3 .` (same as `make build TAG=v1.2.3`). The release workflow does this, so `docker run --rm <image> --version` reports the image tag.
 - To use a config file in the container: mount it and pass `--config`, e.g. `docker run -v $PWD/config.yaml:/config.yaml <image> serve --config /config.yaml`.
 
 ## Versioning

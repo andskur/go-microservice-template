@@ -5,8 +5,16 @@ on:
     branches: ["main"]
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
+
+# Image push and GitOps bump are optional and configured with repository or
+# organisation variables and secrets (see README "Releases and images"):
+#   vars.REGISTRY, vars.REGISTRY_NAMESPACE, secrets.REGISTRY_USERNAME,
+#   secrets.REGISTRY_PASSWORD, optional vars.IMAGE_NAME;
+#   vars.DEPLOY_REPO, secrets.DEPLOY_TOKEN, optional vars.DEPLOY_ENV,
+#   vars.DEPLOY_SERVICE, vars.DEPLOY_VALUES_PATH, vars.DEPLOY_BRANCH.
+# When they are not set, those jobs skip with a notice and the release is
+# tag + GitHub release only.
 
 concurrency:
   group: release-${{ github.ref }}
@@ -15,6 +23,8 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # pushes the tag
     outputs:
       next_tag: ${{ steps.next_tag.outputs.next_tag }}
     steps:
@@ -31,7 +41,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
 
       - name: Generate code
         run: make generate
@@ -51,11 +61,24 @@ jobs:
       - name: Run CI checks (vulnerabilities)
         run: make vuln
 
+      - name: Test semver rules
+        run: bash scripts/test-semver.sh
+
       - name: Determine next tag (semantic)
         id: next_tag
         shell: bash
         run: |
           git fetch --tags
+
+          # A re-run of this workflow ("Re-run all jobs") must not tag the same
+          # commit twice: reuse a release tag already on HEAD.
+          existing=$(git tag --points-at HEAD --list 'v[0-9]*' | sort -V | tail -n 1)
+          if [ -n "$existing" ]; then
+            echo "HEAD is already tagged $existing; reusing it"
+            echo "next_tag=$existing" | tee -a "$GITHUB_OUTPUT"
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           last_tag=$(git tag --list 'v[0-9]*' | sort -V | tail -n 1)
 
@@ -64,17 +87,10 @@ jobs:
             exit 0
           fi
 
-          commits=$(git log "${last_tag}..HEAD" --format='%s' || true)
-
-          bump="patch"
-          if echo "$commits" | grep -Eqi 'BREAKING CHANGE'; then
-            bump="major"
-          elif echo "$commits" | grep -Eqi '^feat(\(|:|!|$)|^feature(\(|:|!|$)'; then
-            bump="minor"
-          fi
-          if echo "$commits" | grep -Eq '^[a-zA-Z]+!:'; then
-            bump="major"
-          fi
+          # Full messages, so conventional commits listed in a squash-merge
+          # body count (see scripts/semver-bump.sh for the rules).
+          bump=$(git log "${last_tag}..HEAD" --format=%B | bash scripts/semver-bump.sh)
+          echo "Bump since $last_tag: $bump"
 
           version=${last_tag#v}
           IFS='.' read -r major minor patch <<< "$version"
@@ -98,6 +114,7 @@ jobs:
           echo "next_tag=$next_tag" | tee -a "$GITHUB_OUTPUT"
 
       - name: Create tag
+        if: steps.next_tag.outputs.reused != 'true'
         env:
           TAG: ${{ steps.next_tag.outputs.next_tag }}
         run: |
@@ -107,6 +124,8 @@ jobs:
   release:
     needs: prepare
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the GitHub release
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,3 +140,196 @@ jobs:
           name: Release ${{ needs.prepare.outputs.next_tag }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  image:
+    name: Push image
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      pushed: ${{ steps.config.outputs.enabled }}
+      image_name: ${{ steps.config.outputs.image_name }}
+    env:
+      TAG: ${{ needs.prepare.outputs.next_tag }}
+      REGISTRY: ${{ vars.REGISTRY }}
+      REGISTRY_NAMESPACE: ${{ vars.REGISTRY_NAMESPACE }}
+      REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+      REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+      IMAGE_NAME: ${{ vars.IMAGE_NAME || github.event.repository.name }}
+    steps:
+      - name: Check registry configuration
+        id: config
+        shell: bash
+        run: |
+          echo "image_name=$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          missing=()
+          [ -n "$REGISTRY" ] || missing+=("vars.REGISTRY")
+          [ -n "$REGISTRY_NAMESPACE" ] || missing+=("vars.REGISTRY_NAMESPACE")
+          [ -n "$REGISTRY_USERNAME" ] || missing+=("secrets.REGISTRY_USERNAME")
+          [ -n "$REGISTRY_PASSWORD" ] || missing+=("secrets.REGISTRY_PASSWORD")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::notice title=Image push skipped::Registry not configured (missing: ${missing[*]}). Release $TAG is source-only."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout release tag
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.next_tag }}
+          fetch-depth: 0
+          # .git goes into the Docker build context; keep the token out of it.
+          persist-credentials: false
+
+      # The Dockerfile runs `make build`, which reads the version ldflags
+      # (commit, branch, remote) from .git, exactly as a local build does; the
+      # tag is passed explicitly with --build-arg VERSION. Put the tagged commit
+      # on a local branch named after the released one so the binary reports
+      # e.g. "main" rather than a detached "HEAD".
+      - name: Prepare version metadata
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git checkout -B "$BRANCH" "$TAG"
+          echo "Building $TAG at $(git rev-parse HEAD) on $(git rev-parse --abbrev-ref HEAD)"
+
+      - name: Log in to registry
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        run: printf '%s' "$REGISTRY_PASSWORD" | docker login "$REGISTRY" -u "$REGISTRY_USERNAME" --password-stdin
+
+      - name: Build image
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        env:
+          SOURCE_URL: ${{ github.server_url }}/${{ github.repository }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          REPO_DESCRIPTION: ${{ github.event.repository.description }}
+          REPO_LICENSE: ${{ github.event.repository.license.spdx_id }}
+        run: |
+          image="$REGISTRY/$REGISTRY_NAMESPACE/$IMAGE_NAME:$TAG"
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+          labels=(
+            --label "org.opencontainers.image.title=$REPO_NAME"
+            --label "org.opencontainers.image.version=$TAG"
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)"
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            --label "org.opencontainers.image.source=$SOURCE_URL"
+            --label "org.opencontainers.image.url=$SOURCE_URL"
+          )
+          [ -n "$REPO_DESCRIPTION" ] && labels+=(--label "org.opencontainers.image.description=$REPO_DESCRIPTION")
+          [ -n "$REPO_LICENSE" ] && [ "$REPO_LICENSE" != "NOASSERTION" ] && labels+=(--label "org.opencontainers.image.licenses=$REPO_LICENSE")
+          docker build --platform linux/amd64 \
+            --build-arg "VERSION=$TAG" \
+            "${labels[@]}" \
+            -t "$image" .
+
+      # Don't push an image whose binary reports a different version.
+      - name: Verify embedded version
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          out=$(docker run --rm --platform linux/amd64 "$IMAGE" --version)
+          echo "$out"
+          if ! grep -qF " $TAG" <<< "$out"; then
+            echo "::error title=Version mismatch::$IMAGE --version does not report $TAG"
+            exit 1
+          fi
+
+      - name: Push image
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          image="$IMAGE"
+          docker push "$image"
+          echo "::notice title=Image pushed::$image"
+          echo "- Image: \`$image\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of registry
+        if: always() && steps.config.outputs.enabled == 'true'
+        run: docker logout "$REGISTRY" || true
+
+  deploy:
+    name: Bump GitOps tag
+    needs: [prepare, image]
+    if: needs.image.outputs.pushed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.prepare.outputs.next_tag }}
+      DEPLOY_REPO: ${{ vars.DEPLOY_REPO }}
+      DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+      DEPLOY_ENV: ${{ vars.DEPLOY_ENV || 'staging' }}
+      DEPLOY_SERVICE: ${{ vars.DEPLOY_SERVICE || needs.image.outputs.image_name }}
+      DEPLOY_VALUES_PATH: ${{ vars.DEPLOY_VALUES_PATH }}
+    steps:
+      - name: Check deploy repo configuration
+        id: config
+        shell: bash
+        run: |
+          if [ -z "$DEPLOY_REPO" ] || [ -z "$DEPLOY_TOKEN" ]; then
+            echo "::notice title=GitOps bump skipped::Set vars.DEPLOY_REPO and secrets.DEPLOY_TOKEN to commit $TAG to a deploy repo."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          values_path="${DEPLOY_VALUES_PATH:-$DEPLOY_ENV/$DEPLOY_SERVICE/values.yaml}"
+          echo "values_path=$values_path" >> "$GITHUB_OUTPUT"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout deploy repo
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ vars.DEPLOY_REPO }}
+          ref: ${{ vars.DEPLOY_BRANCH }}
+          token: ${{ secrets.DEPLOY_TOKEN }}
+          path: deploy-repo
+
+      - name: Commit image.tag
+        if: steps.config.outputs.enabled == 'true'
+        shell: bash
+        working-directory: deploy-repo
+        env:
+          VALUES_PATH: ${{ steps.config.outputs.values_path }}
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.next_tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          branch=$(git rev-parse --abbrev-ref HEAD)
+
+          for attempt in 1 2 3; do
+            if [ ! -f "$VALUES_PATH" ]; then
+              echo "::error::$VALUES_PATH not found in $DEPLOY_REPO@$branch"
+              exit 1
+            fi
+            # yq (mikefarah v4) is preinstalled on GitHub-hosted Ubuntu runners.
+            # It would create a missing key, which the chart would then ignore:
+            # require image.tag to exist first.
+            if ! yq -e '.image | has("tag")' "$VALUES_PATH" >/dev/null 2>&1; then
+              echo "::error::$VALUES_PATH has no image.tag key; refusing to add one"
+              exit 1
+            fi
+            yq -i '.image.tag = strenv(TAG)' "$VALUES_PATH"
+            if git diff --quiet -- "$VALUES_PATH"; then
+              echo "$VALUES_PATH already has image.tag $TAG"
+              exit 0
+            fi
+            git add "$VALUES_PATH"
+            git commit -m "chore($DEPLOY_SERVICE): deploy $TAG to $DEPLOY_ENV" \
+              -m "From $RELEASE_URL"
+            if git push origin "HEAD:$branch"; then
+              echo "::notice title=GitOps bump::$DEPLOY_REPO $VALUES_PATH image.tag=$TAG"
+              exit 0
+            fi
+            echo "Push rejected (attempt $attempt), rebasing on the latest $branch"
+            git fetch origin "$branch"
+            git reset --hard "origin/$branch"
+          done
+          echo "::error::Could not push the tag bump to $DEPLOY_REPO after 3 attempts"
+          exit 1

@@ -325,3 +325,94 @@ func TestManager_NoFatalOnCleanStop(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+// stoppingProbe records whether the manager was already stopping when its
+// Stop ran.
+type stoppingProbe struct {
+	manager *Manager
+	mockModule
+	stoppingAtStop bool
+}
+
+func (m *stoppingProbe) Stop(ctx context.Context) error {
+	m.stoppingAtStop = m.manager.Stopping()
+	return m.mockModule.Stop(ctx)
+}
+
+func TestManager_StoppingIsSetBeforeModulesStop(t *testing.T) {
+	manager := NewManager()
+	probe := &stoppingProbe{mockModule: mockModule{name: "probe"}, manager: manager}
+	manager.Register(probe)
+
+	if manager.Stopping() {
+		t.Fatal("a new manager must not report stopping")
+	}
+
+	if err := manager.StopAll(context.Background()); err != nil {
+		t.Fatalf("StopAll: %v", err)
+	}
+	if !probe.stoppingAtStop {
+		t.Error("Stopping() must be true before the first module stops")
+	}
+	if !manager.Stopping() {
+		t.Error("Stopping() must stay true after StopAll")
+	}
+}
+
+func TestManager_BeginShutdown(t *testing.T) {
+	manager := NewManager()
+	manager.BeginShutdown()
+	manager.BeginShutdown() // idempotent
+
+	if !manager.Stopping() {
+		t.Error("expected Stopping() after BeginShutdown")
+	}
+}
+
+// checkModule is a module whose HealthCheck runs check.
+type checkModule struct {
+	check func(ctx context.Context) error
+	name  string
+}
+
+func (m *checkModule) Name() string                          { return m.name }
+func (m *checkModule) Init(context.Context) error            { return nil }
+func (m *checkModule) Start(context.Context) error           { return nil }
+func (m *checkModule) Stop(context.Context) error            { return nil }
+func (m *checkModule) HealthCheck(ctx context.Context) error { return m.check(ctx) }
+
+func TestManager_HealthCheckAll_ConcurrentAndBoundedByContext(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	manager := NewManager()
+	// Registered first: with serial checks it would block the others.
+	manager.Register(&checkModule{name: "hang", check: func(context.Context) error {
+		<-release // ignores ctx
+		return nil
+	}})
+	manager.Register(&checkModule{name: "slow", check: func(context.Context) error {
+		time.Sleep(100 * time.Millisecond)
+		return nil
+	}})
+	manager.Register(&checkModule{name: "ok", check: func(context.Context) error { return nil }})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	results := manager.HealthCheckAll(ctx)
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("HealthCheckAll took %v; it must return when ctx is done", elapsed)
+	}
+
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %v", results)
+	}
+	if !errors.Is(results["hang"], context.DeadlineExceeded) {
+		t.Errorf("hang: expected a deadline error, got %v", results["hang"])
+	}
+	if results["slow"] != nil || results["ok"] != nil {
+		t.Errorf("slow and ok must pass concurrently with the hanging check, got %v", results)
+	}
+}
