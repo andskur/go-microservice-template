@@ -57,6 +57,13 @@ func setDefaults() {
 	viper.SetDefault("http.mock_auth", false)
 	viper.SetDefault("http.admin_emails", []string{})
 
+	// Health port defaults (plaintext probes for Kubernetes; env HEALTH_ENABLED, HEALTH_PORT)
+	viper.SetDefault("health.enabled", false)
+	viper.SetDefault("health.host", "0.0.0.0")
+	viper.SetDefault("health.port", 8081)
+	viper.SetDefault("health.shutdown_delay", "0s")
+	viper.SetDefault("health.readiness_exempt", []string{})
+
 	// CORS defaults
 	viper.SetDefault("http.cors.enabled", true)
 	viper.SetDefault("http.cors.allowed_origins", []string{"*"})
@@ -78,7 +85,7 @@ func setDefaults() {
 	// WebSocket module defaults
 	viper.SetDefault("websocket.enabled", false)
 	viper.SetDefault("websocket.host", "0.0.0.0")
-	viper.SetDefault("websocket.port", 8081)
+	viper.SetDefault("websocket.port", 8082)
 	viper.SetDefault("websocket.timeout", "30s")
 	viper.SetDefault("websocket.read_buffer_size", 1024)
 	viper.SetDefault("websocket.write_buffer_size", 1024)

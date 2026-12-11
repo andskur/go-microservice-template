@@ -11,6 +11,7 @@ import (
 	"microservice-template/config"
 	grpcmod "microservice-template/internal/grpc"
 	grpcclientmod "microservice-template/internal/grpcclient"
+	healthmod "microservice-template/internal/health"
 	httpmod "microservice-template/internal/http"
 	"microservice-template/internal/module"
 	"microservice-template/internal/repository"
@@ -25,6 +26,7 @@ type App struct {
 	config  *config.Scheme
 	version *version.Version
 	modules *module.Manager
+	health  *healthmod.Module // nil unless the health port is enabled
 
 	// Services (exposed to transports like HTTP/gRPC)
 	// Will be nil if dependent modules (e.g., repository) are not enabled.
@@ -65,6 +67,12 @@ func (app *App) Init() error {
 //
 //nolint:gocyclo // should decompose later
 func (app *App) registerModules() error {
+	// 0. Health port (optional): registered first so it starts first and stops
+	// last; /ready reports 503 as soon as shutdown begins.
+	if err := app.registerHealth(); err != nil {
+		return err
+	}
+
 	// 1. Infrastructure: Repository (database-backed) is optional
 	var repoModule *repository.Module
 	if app.config.Database != nil && app.config.Database.Enabled {
@@ -163,6 +171,21 @@ func (app *App) registerModules() error {
 	return nil
 }
 
+// registerHealth registers and initializes the plaintext health port.
+func (app *App) registerHealth() error {
+	if app.config.Health == nil || !app.config.Health.Enabled {
+		return nil
+	}
+	logger.Log().Info("health enabled, registering health module")
+
+	app.health = healthmod.NewModule(app.config.Health, app.modules)
+	app.modules.Register(app.health)
+	if err := app.health.Init(context.Background()); err != nil {
+		return fmt.Errorf("init health module: %w", err)
+	}
+	return nil
+}
+
 // Serve starts all modules and blocks until a shutdown signal is received
 // (returns nil) or a module fails at runtime (returns the error, so the
 // process exits non-zero). The caller is responsible for calling Stop.
@@ -193,12 +216,25 @@ func (app *App) serve(ctx context.Context) error {
 
 // Stop gracefully shuts down all modules.
 func (app *App) Stop() error {
-	// Create context with timeout for graceful shutdown
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	// Fail readiness first, then (optionally) wait so the pod leaves the
+	// Service endpoints while its transports still serve. The delay is capped
+	// by health.MaxShutdownDelay and does not use the modules' stop budget.
+	app.modules.BeginShutdown()
+	if app.health != nil {
+		if delay := app.health.ShutdownDelay(); delay > 0 {
+			logger.Log().Infof("readiness off, waiting %s before stopping modules", delay)
+			time.Sleep(delay)
+		}
+	}
 
+	// The modules get their own 30s to stop, after the delay.
+	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	defer cancel()
 	return app.modules.StopAll(ctx)
 }
+
+// stopTimeout bounds StopAll during graceful shutdown.
+const stopTimeout = 30 * time.Second
 
 // Config returns the application configuration.
 func (app *App) Config() *config.Scheme {

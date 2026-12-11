@@ -27,6 +27,24 @@ type KeepAliveConfig struct {
 	PermitWithoutStream bool   `mapstructure:"permit_without_stream"` // Send pings even without active streams
 }
 
+// HealthConfig holds settings for the plaintext health port: a small HTTP
+// server for Kubernetes liveness (/health) and readiness (/ready) probes,
+// separate from the main HTTP module. It carries no API traffic and must not
+// be exposed by the Kubernetes Service.
+type HealthConfig struct {
+	Host string `mapstructure:"host"` // Bind address (e.g., "0.0.0.0" so the kubelet can reach the pod IP)
+	// ShutdownDelay is how long /ready reports 503 before the other modules
+	// stop on shutdown (e.g., "5s"), so the pod leaves the Service endpoints
+	// before its transports close. "0s" = no wait.
+	ShutdownDelay string `mapstructure:"shutdown_delay"`
+	// ReadinessExempt lists module names (e.g., ["redis"]) whose failing
+	// HealthCheck is reported in the /ready body but does not fail /ready.
+	// Env: HEALTH_READINESS_EXEMPT=redis,nats.
+	ReadinessExempt []string `mapstructure:"readiness_exempt"`
+	Port            int      `mapstructure:"port"`    // Listen port (e.g., 8081)
+	Enabled         bool     `mapstructure:"enabled"` // Enable the health port
+}
+
 // HTTPConfig holds HTTP server settings.
 type HTTPConfig struct {
 	// Pointers first to reduce padding.
@@ -80,7 +98,7 @@ type WebSocketConfig struct {
 	PongWait        string          `mapstructure:"pong_wait"`         // Pong response timeout (e.g., "60s")
 	WriteWait       string          `mapstructure:"write_wait"`        // Write deadline (e.g., "10s")
 	MaxMessageSize  int64           `mapstructure:"max_message_size"`  // Max message size in bytes
-	Port            int             `mapstructure:"port"`              // Server port (e.g., 8081)
+	Port            int             `mapstructure:"port"`              // Server port (e.g., 8082)
 	ReadBufferSize  int             `mapstructure:"read_buffer_size"`  // Read buffer size in bytes
 	WriteBufferSize int             `mapstructure:"write_buffer_size"` // Write buffer size in bytes
 	Enabled         bool            `mapstructure:"enabled"`           // Enable WebSocket module
@@ -105,6 +123,9 @@ type Scheme struct {
 
 	// HTTP configuration for HTTP module (optional; nil if disabled).
 	HTTP *HTTPConfig `mapstructure:"http"`
+
+	// Health configuration for the plaintext health port (optional; nil if disabled).
+	Health *HealthConfig `mapstructure:"health"`
 
 	// WebSocket configuration for WebSocket module (optional; nil if disabled).
 	WebSocket *WebSocketConfig `mapstructure:"websocket"`
