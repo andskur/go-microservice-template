@@ -59,7 +59,7 @@ func recoveryInterceptor(rep reporter.ErrorReporter) grpc.UnaryServerInterceptor
 			if r := recover(); r != nil {
 				logger.Log().Errorf("grpc panic recovered: %v\n%s", r, debug.Stack())
 				rep.Recover(ctx, r)
-				err = status.Errorf(codes.Internal, "internal server error: %v", r)
+				err = status.Error(codes.Internal, "internal server error")
 			}
 		}()
 

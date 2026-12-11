@@ -12,8 +12,11 @@ import (
 // reported) and returns a 500 Internal Server Error.
 //
 // It attaches a reporter.Scope to the request context so inner layers (e.g.
-// authentication) can add the user ID to the report.
-func Recovery(rep reporter.ErrorReporter) func(http.Handler) http.Handler {
+// authentication) can add the user ID to the report. route resolves the
+// request's route template (e.g. /api/v1/users/{id}) for the http.path tag, so
+// path parameter values are never reported; nil = no http.path tag. The raw
+// URL path is never reported.
+func Recovery(rep reporter.ErrorReporter, route func(*http.Request) string) func(http.Handler) http.Handler {
 	rep = reporter.OrNop(rep)
 
 	return func(next http.Handler) http.Handler {
@@ -21,13 +24,15 @@ func Recovery(rep reporter.ErrorReporter) func(http.Handler) http.Handler {
 			ctx := reporter.WithScope(r.Context())
 			reporter.SetTag(ctx, "transport", "http")
 			reporter.SetTag(ctx, "http.method", r.Method)
-			reporter.SetTag(ctx, "http.path", r.URL.Path)
 			r = r.WithContext(ctx)
 
 			defer func() {
 				if err := recover(); err != nil {
 					// Log the panic with stack trace
 					logger.Log().Errorf("panic recovered: %v\nStack trace:\n%s", err, debug.Stack())
+					if route != nil {
+						reporter.SetTag(ctx, "http.path", route(r))
+					}
 					rep.Recover(ctx, err)
 
 					// Return 500 error

@@ -39,3 +39,32 @@ func TestReportingAuthorizer(t *testing.T) {
 		})
 	}
 }
+
+func TestReportedRoute(t *testing.T) {
+	cfg := lifecycleConfig()
+	module := NewModule(cfg, &mockService{}, nil)
+	if err := module.Init(context.Background()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	route := reportedRoute(module.api.Context())
+
+	tests := []struct {
+		name string
+		path string
+		want string
+	}{
+		{name: "route template", path: "/api/v1/users?email=jane@example.com", want: "/api/v1/users"},
+		{name: "versioned health", path: "/api/v1/health", want: "/api/v1/health"},
+		{name: "health alias", path: HealthAliasPath, want: HealthAliasPath},
+		{name: "unmatched", path: "/share/secret-token", want: unmatchedRoute},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, tt.path, nil)
+			if got := route(req); got != tt.want {
+				t.Fatalf("route(%s) = %q, want %q", tt.path, got, tt.want)
+			}
+		})
+	}
+}

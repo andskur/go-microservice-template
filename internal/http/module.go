@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-openapi/loads"
 	"github.com/go-openapi/runtime"
+	"github.com/go-openapi/runtime/middleware"
 	"github.com/justinas/alice"
 	goredis "github.com/redis/go-redis/v9"
 
@@ -236,7 +237,7 @@ func (m *Module) initAPI() error {
 
 	// Build middleware chain
 	m.handler = alice.New(
-		middlewares.Recovery(m.reporter),
+		middlewares.Recovery(m.reporter, reportedRoute(api.Context())),
 		middlewares.Logger(),
 		middlewares.Cors(m.config.CORS),
 		rateLimiter.Middleware(HealthAliasPath, versionedHealth),
@@ -245,6 +246,24 @@ func (m *Module) initAPI() error {
 	m.api = api
 
 	return nil
+}
+
+// unmatchedRoute is the reported route of requests no swagger route matches.
+const unmatchedRoute = "unmatched"
+
+// reportedRoute resolves the swagger route template of a request (e.g.
+// /api/v1/users/{email}) for error reports, so path parameter values are never
+// sent to the error tracker. The unversioned health alias keeps its own path.
+func reportedRoute(apiCtx *middleware.Context) func(*http.Request) string {
+	return func(r *http.Request) string {
+		if r.URL.Path == HealthAliasPath {
+			return HealthAliasPath
+		}
+		if route, ok := apiCtx.LookupRoute(r); ok {
+			return route.PathPattern // includes the base path
+		}
+		return unmatchedRoute
+	}
 }
 
 // reportingAuthorizer authorizes every authenticated request (same as the
