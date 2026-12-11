@@ -25,15 +25,16 @@ func NewPostgresRepository(db bun.IDB) IRepository {
 // The user's UUIDv7 key and timestamps are set by the model's BeforeAppendModel hook.
 // Returns the created user with all fields populated.
 func (r *PostgresRepository) CreateUser(user *models.User) error {
-	logger.Log().Infof("creating user: %s", user.Email)
+	// Log ids only: the email and name are personal data and never go to logs.
+	logger.Log().Info("creating user")
 
 	// TODO: accept a context in IRepository methods to propagate request cancellation.
 	ctx := context.Background()
 	if _, err := r.db.NewInsert().Model(user).Returning("*").Exec(ctx); err != nil {
-		return fmt.Errorf("insert user %s into db: %w", user.Email, err)
+		return fmt.Errorf("insert user into db: %w", err)
 	}
 
-	logger.Log().Infof("user created successfully: %s (UUID: %s)", user.Email, user.UUID)
+	logger.Log().Infof("user created successfully (UUID: %s)", user.UUID)
 	return nil
 }
 
@@ -57,6 +58,6 @@ func (r *PostgresRepository) UserBy(user *models.User, getter UserGetter) error 
 		return fmt.Errorf("get user from database by %s: %w", getter.String(), err)
 	}
 
-	logger.Log().Infof("user fetched successfully: %s (UUID: %s)", user.Email, user.UUID)
+	logger.Log().Infof("user fetched successfully (UUID: %s)", user.UUID)
 	return nil
 }
