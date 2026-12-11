@@ -26,10 +26,20 @@ func TestApp_RegisterRedis(t *testing.T) {
 		{name: "disabled", cfg: &config.RedisConfig{Address: srv.Addr()}, wantModules: 0},
 		{name: "enabled", cfg: &config.RedisConfig{Enabled: true, Address: srv.Addr()}, wantModules: 1, wantClient: true},
 		{
-			name:        "enabled but unreachable",
-			cfg:         &config.RedisConfig{Enabled: true, Address: downAddr, DialTimeout: "200ms"},
+			name: "enabled but unreachable",
+			cfg: &config.RedisConfig{
+				Enabled: true, RequireOnStart: true, Address: downAddr, DialTimeout: "200ms",
+			},
 			wantModules: 1,
 			wantErr:     true,
+		},
+		{
+			name: "unreachable, require_on_start=false",
+			cfg: &config.RedisConfig{
+				Enabled: true, Address: downAddr, DialTimeout: "200ms", ReadTimeout: "200ms",
+			},
+			wantModules: 1,
+			wantClient:  true,
 		},
 	}
 

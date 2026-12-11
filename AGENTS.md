@@ -334,8 +334,11 @@ websocket:
 
 ### Redis Module
 - Optional; enabled via `redis.enabled=true`. Config: `config.RedisConfig` (`redis.*` keys: address, username, password, db,
-  pool_size, min_idle_conns, dial/read/write_timeout, tls.enabled, tls.ca_file, tls.server_name), defaults in `config/init.go`.
-- Module: `internal/redis/` (go-redis v9). Init PINGs (fails startup if unreachable); HealthCheck PINGs; Stop closes (idempotent).
+  pool_size, min_idle_conns, dial/read/write_timeout, tls.enabled, tls.ca_file, tls.server_name, require_on_start),
+  defaults in `config/init.go`.
+- Module: `internal/redis/` (go-redis v9). Init PINGs (fails startup if unreachable unless `require_on_start=false`);
+  HealthCheck fails only when not initialized/closed (no PING; readiness never reflects upstream health); `Ping(ctx)` for
+  diagnostics; Stop closes (idempotent, race-free via atomic pointer). `ContextTimeoutEnabled` so ctx deadlines bound I/O.
 - Registered by `app.registerRedis()` (infrastructure, before service); returns `redis.UniversalClient` or nil when disabled.
 - Injected via options: `service.WithRedis(client)`, `httpmod.WithRedis(client)`; always nil-check before use.
 - TLS always verifies the server certificate (system roots or `tls.ca_file`); no insecure-skip option.

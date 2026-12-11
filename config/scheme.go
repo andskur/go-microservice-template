@@ -144,6 +144,8 @@ type RedisConfig struct {
 	PoolSize     int             `mapstructure:"pool_size"`      // Max connections; 0 = go-redis default (10 per CPU)
 	MinIdleConns int             `mapstructure:"min_idle_conns"` // Idle connections kept open
 	Enabled      bool            `mapstructure:"enabled"`        // Enable Redis module
+	// RequireOnStart fails startup when Redis is unreachable at Init (default true).
+	RequireOnStart bool `mapstructure:"require_on_start"`
 }
 
 // RedisTLSConfig holds TLS settings for the Redis connection.

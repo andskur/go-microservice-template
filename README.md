@@ -363,8 +363,12 @@ For detailed WebSocket development guide, see [docs/WEBSOCKET_GUIDE.md](./docs/W
 ### Redis Setup
 
 The Redis module (`internal/redis/`, [go-redis v9](https://github.com/redis/go-redis)) is off by default. When enabled it
-connects during `Init` (PING; startup fails if Redis is unreachable), reports `PING` in its `HealthCheck` (so `/health`
-returns 503 when Redis is down) and closes the pool on `Stop`. The client (`redis.UniversalClient`) is injected into the
+PINGs Redis during `Init` and closes the pool on `Stop`. If Redis is unreachable at startup, startup fails by default
+(`redis.require_on_start=true`); set it to `false` for services that must start during a Redis outage (for example a
+rate limiter that fails open), and go-redis reconnects once Redis is back. `HealthCheck` reflects only the module's own
+state (fails before `Init` / after `Stop`), so a Redis outage does not turn `/health` 503 and take every pod out of
+rotation; `Ping(ctx)` checks reachability for diagnostics. Caller context deadlines bound every command
+(`ContextTimeoutEnabled`), so a stuck server cannot hold a request for the full read timeout. The client (`redis.UniversalClient`) is injected into the
 service (`service.WithRedis`) and HTTP (`http.WithRedis`) modules; it is `nil` when Redis is disabled, so code using it
 must check for `nil`.
 
@@ -389,6 +393,7 @@ make run
 | `redis.tls.enabled` | `REDIS_TLS_ENABLED` | `false` | Connect over TLS (TLS 1.2+, server certificate always verified) |
 | `redis.tls.ca_file` | `REDIS_TLS_CA_FILE` | `""` | PEM CA bundle to verify the server (empty = system roots) |
 | `redis.tls.server_name` | `REDIS_TLS_SERVER_NAME` | `""` | Name to verify (empty = host of `redis.address`) |
+| `redis.require_on_start` | `REDIS_REQUIRE_ON_START` | `true` | Fail startup if Redis is unreachable at `Init` |
 
 Single-node client only (no Sentinel/Cluster); there is no option to skip certificate verification, use `redis.tls.ca_file`
 for private CAs.
