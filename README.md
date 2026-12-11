@@ -129,7 +129,20 @@ See `config/scheme.go` for configuration structure definitions.
 
 ### Database Setup
 
-The repository module requires PostgreSQL when enabled.
+The repository module requires PostgreSQL when enabled. It uses [Bun](https://bun.uptrace.dev)
+(`github.com/uptrace/bun`) with Bun's native `pgdriver` and `pgdialect`; pool settings
+(`max_open_conns`, `max_idle_conns`, `conn_max_lifetime`) are applied to the underlying `database/sql` pool.
+
+| Key | Env | Default | Notes |
+|-----|-----|---------|-------|
+| `database.ssl_mode` | `DATABASE_SSL_MODE` | `disable` | `disable`, `require` (encrypt, no verification), `verify-ca`, `verify-full` |
+| `database.ssl_root_cert` | `DATABASE_SSL_ROOT_CERT` | empty | PEM CA bundle for `verify-ca`/`verify-full` (a managed Postgres CA such as the RDS bundle); empty = system roots; rejected with `disable`/`require` |
+| `database.dial_timeout` | `DATABASE_DIAL_TIMEOUT` | `5s` | TCP connect timeout (pgdriver) |
+| `database.read_timeout` | `DATABASE_READ_TIMEOUT` | `10s` | per socket read; bounds each query until `IRepository` takes a `context.Context` (#54) |
+| `database.write_timeout` | `DATABASE_WRITE_TIMEOUT` | `5s` | per socket write |
+| `database.migrate_timeout` | `DATABASE_MIGRATE_TIMEOUT` | `15m` | replaces `read_timeout`/`write_timeout` in the `migrate` subcommand, so a slow migration is not cut off; keep it below the deploy Job deadline |
+
+The `migrate` subcommand uses the same keys, except that `migrate_timeout` replaces the read and write timeouts. Repository logs and errors carry the user UUID only, never the email.
 
 **Quick start with Docker:**
 ```bash
@@ -138,37 +151,37 @@ docker run --name postgres-dev \
   -e POSTGRES_PASSWORD=dev \
   -e POSTGRES_DB=microservice_template_dev \
   -p 5432:5432 \
-  -d postgres:16-alpine
+  -d pgvector/pgvector:0.8.1-pg16
 ```
 
-**Install migration tool (one-time):**
+Any PostgreSQL 13+ works. No default migration uses pgvector; the pgvector image only lets you try
+the opt-in example in [`docs/examples/pgvector`](docs/examples/pgvector/README.md).
+
+**Migrations are embedded in the binary** (`db/migrations/embed.go`) and applied with the `migrate`
+subcommand, which reads the same `database.*` config (`DATABASE_*` env vars, config file, `ssl_mode` TLS)
+as the repository module. It works in the scratch image, so a deployment can run it as a pre-deploy Job
+(e.g. an Argo CD PreSync hook running `<image> migrate up`):
 ```bash
-make migrate-install
+<binary> migrate up          # apply all pending migrations
+<binary> migrate down N      # roll back the last N migrations
+<binary> migrate version     # print the current version
+<binary> migrate force V     # set the version after fixing a dirty state
 ```
 
-**Run migrations:**
+**Available migration targets** (`DATABASE_HOST`, `DATABASE_USER`, ... override the local defaults):
 ```bash
-# Apply all pending migrations
-make migrate-up
-
-# Check current migration version
-make migrate-version
-```
-
-**Available migration targets:**
-```bash
-make migrate-install      # Install golang-migrate CLI
-make migrate-create       # Create new migration (requires NAME=)
-make migrate-up           # Apply all pending migrations
-make migrate-down         # Rollback last migration
-make migrate-force        # Force migration version (requires VERSION=)
+make migrate-up           # Apply all pending migrations (go run . migrate up)
+make migrate-down         # Roll back the last migration (N=2 for more)
 make migrate-version      # Show current migration version
-make migrate-drop         # Drop all tables (⚠️ DANGER - requires confirmation)
+make migrate-force        # Force migration version (requires VERSION=)
+make migrate-create       # Create new migration files (requires NAME=; uses the golang-migrate CLI)
+make migrate-drop         # Drop all tables (⚠️ DANGER - requires confirmation; golang-migrate CLI)
+make migrate-install      # Install the golang-migrate CLI (needed by migrate-create/migrate-drop only)
 ```
 
 **Local development with Docker Compose:**
 ```bash
-# Start Postgres and auto-run migrations (uses db/migrations)
+# Start Postgres and run `migrate up` from the service image before the app starts
 make compose-up
 
 # Stop services
@@ -178,7 +191,26 @@ make compose-down
 make compose-restart
 ```
 
-For production deployments, run migrations before starting the application or use a separate migration job in your deployment pipeline.
+For production deployments, run `<image> migrate up` as a separate Job before the new version starts.
+
+**Migration numbering:** `000001`-`000003` are the template's example schema; `000002` and `000003` are the
+users example, so a service that replaces the users table replaces both. After the first template sync the
+service owns the numbering in `db/migrations`; the template keeps optional examples (like pgvector) out of the
+sequence. `000003` (users timestamps to `timestamptz`) is a template exception: it rewrites the table under an
+`ACCESS EXCLUSIVE` lock and reads the old `timestamp` values as UTC, which only holds if the server `TimeZone`
+was UTC. A real service with data uses expand/contract instead (add a column, backfill, switch, drop the old
+column later). Details: [`db/migrations/README.md`](db/migrations/README.md).
+
+**Integration tests** run only when `TEST_DATABASE_URL` is set; CI starts a Postgres service, runs the
+migrations up, `down -all` and up (the last with `<binary> migrate up`) as a non-superuser that owns its
+database, and sets it for `make test`. The repository tests need a migrated
+database; the migration test (`internal/dbmigrate`) creates and drops its own scratch database, so the
+login needs `CREATEDB` (the compose `dev` user has it):
+```bash
+make compose-up   # or any migrated Postgres
+TEST_DATABASE_URL="postgres://dev:dev@localhost:5432/microservice_template_dev?sslmode=disable" \
+  go test -race -run Integration ./internal/repository ./internal/dbmigrate
+```
 
 ### HTTP REST API Setup
 
@@ -578,10 +610,12 @@ See [Module Development Guide](./docs/MODULE_DEVELOPMENT.md) for creating custom
 - **Graceful shutdown**: Automatic cleanup in reverse registration order
 
 ## Models & Enums
-- Location: `internal/models` with go-pg struct tags/hooks for database integration.
+- Location: `internal/models` with Bun struct tags (`bun:"column"`) and hooks for database integration.
 - Validation: implement `Validate() error` and return `*models.ValidationError` (`Field`, `Message`) for structured errors.
 - Enums: typed ints with `String()` and case-insensitive `UserStatusFromString()`; add proto/JWT conversions later if needed.
-- Hooks: `BeforeInsert`/`BeforeUpdate` convert enums to strings and ensure UUID/timestamps; `AfterSelect` converts strings back to enums.
+- Hooks: `BeforeAppendModel` (Bun) generates UUIDv7 keys and timestamps on INSERT, refreshes `UpdatedAt` on UPDATE and stores enums as strings; `AfterScanRow` converts strings back to enums.
+- Timestamps are `timestamptz` columns (migration `000003`); not-found reads return a wrapped `sql.ErrNoRows`.
+- pgvector (opt-in, off by default): [`docs/examples/pgvector`](docs/examples/pgvector/README.md) has the migration, a `Document` model (`pgvector.Vector`) and a nearest-neighbor query to copy in; the template itself does not compile or depend on `pgvector-go`.
 
 ### Example: User Model
 ```go

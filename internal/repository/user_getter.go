@@ -3,7 +3,7 @@ package repository
 import (
 	"fmt"
 
-	"github.com/go-pg/pg/v10/orm"
+	"github.com/uptrace/bun"
 
 	"microservice-template/internal/models"
 )
@@ -41,12 +41,12 @@ func (g UserGetter) Validate() error {
 
 // Get applies the getter to a database query.
 // This is used to add WHERE clauses based on the getter type.
-func (g UserGetter) Get(query *orm.Query, model *models.User) error {
+func (g UserGetter) Get(query *bun.SelectQuery, model *models.User) error {
 	switch g {
 	case UserUUID:
 		query.WherePK()
 	case Email:
-		query.Where(fmt.Sprintf("%s = ?", g.String()), model.Email)
+		query.Where("?TableAlias.? = ?", bun.Ident(g.String()), model.Email)
 	default:
 		return fmt.Errorf("unsupported user getter: %s", g)
 	}

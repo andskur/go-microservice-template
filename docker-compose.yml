@@ -1,6 +1,9 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    # PostgreSQL 16 with the pgvector extension available (same major version as before, so
+    # existing data directories keep working). No default migration uses pgvector; the image only
+    # lets you try the opt-in example in docs/examples/pgvector.
+    image: pgvector/pgvector:0.8.1-pg16
     restart: unless-stopped
     ports:
       - "5432:5432"
@@ -10,6 +13,11 @@ services:
       POSTGRES_DB: microservice_template_dev
     volumes:
       - ./data/db/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dev -d microservice_template_dev"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
 
   redis:
     image: redis:8.8.6-alpine
@@ -22,13 +30,21 @@ services:
       timeout: 3s
       retries: 10
 
+  # Applies the migrations embedded in the service image (`<binary> migrate up`),
+  # the same command the Argo CD PreSync Job runs.
   migrate:
-    image: migrate/migrate:v4.20.1
+    build: .
+    command: ["migrate", "up"]
     depends_on:
-      - postgres
-    volumes:
-      - ./db/migrations:/migrations
-    command: ["-path=/migrations", "-database", "postgres://dev:dev@postgres:5432/microservice_template_dev?sslmode=disable", "up"]
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USER: dev
+      DATABASE_PASSWORD: dev
+      DATABASE_NAME: microservice_template_dev
+      DATABASE_SSL_MODE: disable
 
   nats:
     image: nats:2.15.3-alpine
@@ -49,8 +65,12 @@ services:
     build: .
     restart: unless-stopped
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
     ports:
       - "8080:8080"   # HTTP REST API
       - "9090:9090"   # gRPC

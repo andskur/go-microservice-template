@@ -110,11 +110,11 @@ t := time.Unix(pb.CreatedAt, 0)
 
 **Postgres EOF / connection churn**
 - Cause: High-frequency requests without retries.
-- Fix: Set pg.Options `MaxRetries` (e.g., 5).
+- Fix: Tune the `database/sql` pool (`database.max_open_conns`, `max_idle_conns`, `conn_max_lifetime`) and retry idempotent queries at the call site.
 
-**Zero-value inserts ignored**
-- Cause: go-pg skips zero values without `use_zero` tag.
-- Fix: Add struct tag `pg:",use_zero"` for fields that can be zero.
+**Zero-value inserts replaced by DB defaults**
+- Cause: Bun sends `DEFAULT`/`NULL` for zero values of fields tagged `nullzero`.
+- Fix: Drop `nullzero` on fields where the zero value is meaningful (Bun stores zero values by default).
 
 **Charge vs Deposit semantics**
 - Cause: Card service only accepts positive deposits; cannot charge.
@@ -144,7 +144,7 @@ t := time.Unix(pb.CreatedAt, 0)
 
 **Table does not exist**
 - Cause: Migrations not run.
-- Fix: Add migrate init container or run `make migrate-up` from host before start.
+- Fix: Run `<image> migrate up` before start (the compose `migrate` service does) or `make migrate-up` from the host.
 
 **401 with mock_auth**
 - Cause: Swagger middleware still checks Authorization header presence.

@@ -216,7 +216,12 @@ type DatabaseConfig struct {
 	Name            string `mapstructure:"name"` // database name
 	User            string `mapstructure:"user"`
 	Password        string `mapstructure:"password"`
-	SSLMode         string `mapstructure:"ssl_mode"` // disable, require, verify-full
+	SSLMode         string `mapstructure:"ssl_mode"`        // disable, require, verify-ca, verify-full
+	SSLRootCert     string `mapstructure:"ssl_root_cert"`   // PEM CA bundle for verify-ca/verify-full; empty = system roots
+	DialTimeout     string `mapstructure:"dial_timeout"`    // TCP connect timeout (e.g. "5s")
+	ReadTimeout     string `mapstructure:"read_timeout"`    // socket read timeout per call (e.g. "10s")
+	WriteTimeout    string `mapstructure:"write_timeout"`   // socket write timeout per call (e.g. "5s")
+	MigrateTimeout  string `mapstructure:"migrate_timeout"` // socket read/write timeout for the migrate command (e.g. "15m")
 	Port            int    `mapstructure:"port"`
 	MaxOpenConns    int    `mapstructure:"max_open_conns"`
 	MaxIdleConns    int    `mapstructure:"max_idle_conns"`

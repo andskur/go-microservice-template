@@ -308,59 +308,52 @@ func (m *Module) Init(ctx context.Context) error {
 ### 4. Models & Database Integration
 
 **Model Structure:**
-- Models live in `internal/models/` with go-pg struct tags for database mapping (e.g., `pg:"column_name,pk"`).
-- Use go-pg hooks for lifecycle: `BeforeInsert`, `BeforeUpdate`, `AfterSelect`.
+- The repository uses [Bun](https://bun.uptrace.dev) (`github.com/uptrace/bun`) with the native `pgdriver` and `pgdialect`.
+- Models live in `internal/models/` with Bun struct tags for database mapping (e.g., `bun:"column_name,pk"`) and an embedded `bun.BaseModel` naming the table.
+- Use Bun hooks for lifecycle: `BeforeAppendModel` (switch on `*bun.InsertQuery` / `*bun.UpdateQuery`) and `AfterScanRow`.
 - Keep validation in `Validate()`; use hooks for DB-specific conversions.
 
+**Keys and timestamps:**
+- Primary keys are UUIDv7 (`uuid.NewV7()` from `github.com/gofrs/uuid`), generated in the insert hook when nil. UUIDv7 is time-ordered, so B-tree inserts stay local.
+- Timestamp columns are `timestamptz`; the insert hook sets `CreatedAt`/`UpdatedAt` (UTC) when zero, the update hook refreshes `UpdatedAt`, and the `updated_at` DB trigger stays as defense in depth.
+- `nullzero` + `default:current_timestamp` means a zero `time.Time` is sent as `DEFAULT`.
+
 **Status Enums with Database:**
-- Use dual fields: `Status UserStatus pg:"-"` (enum, not stored) and `StatusSQL string pg:"status,use_zero"` (string, stored).
-- Convert in hooks: `BeforeInsert`/`BeforeUpdate` set `StatusSQL = Status.String()`; `AfterSelect` parses `StatusSQL` back to enum.
+- Use dual fields: `Status UserStatus bun:"-"` (enum, not stored) and `StatusSQL string bun:"status,notnull"` (string, stored).
+- Convert in hooks: `BeforeAppendModel` sets `StatusSQL = Status.String()` on insert/update; `AfterScanRow` parses `StatusSQL` back to enum.
 - Validation uses enum; database uses string; hooks keep them in sync.
 
-**Example User Model with go-pg:**
+**Example User Model with Bun:**
 ```go
 type User struct {
-    tableName struct{} `pg:"users,discard_unknown_columns"` //nolint:unused
+    bun.BaseModel `bun:"table:users,alias:u"`
 
-    UUID      uuid.UUID  `pg:"uuid,pk,type:uuid"`
-    Status    UserStatus `pg:"-"`
-    StatusSQL string     `pg:"status,use_zero"`
-    Email     string     `pg:"email,unique,notnull"`
-    Name      string     `pg:"name,notnull"`
-    CreatedAt time.Time  `pg:"created_at,notnull,default:now()"`
-    UpdatedAt time.Time  `pg:"updated_at,notnull,default:now()"`
+    UUID      uuid.UUID  `bun:"uuid,pk,type:uuid"`
+    Status    UserStatus `bun:"-"`
+    StatusSQL string     `bun:"status,notnull"`
+    Email     string     `bun:"email,notnull,unique"`
+    Name      string     `bun:"name,notnull"`
+    CreatedAt time.Time  `bun:"created_at,notnull,nullzero,default:current_timestamp"`
+    UpdatedAt time.Time  `bun:"updated_at,notnull,nullzero,default:current_timestamp"`
 }
 
-func (u *User) BeforeInsert(ctx context.Context) (context.Context, error) {
-    if u.UUID == uuid.Nil {
-        id, err := uuid.NewV4()
-        if err != nil {
-            return ctx, fmt.Errorf("generate UUID: %w", err)
-        }
-        u.UUID = id
-    }
+var (
+    _ bun.BeforeAppendModelHook = (*User)(nil)
+    _ bun.AfterScanRowHook      = (*User)(nil)
+)
 
-    status := u.Status.String()
-    if status == "" {
-        return ctx, fmt.Errorf("invalid status value: %d", u.Status)
+func (u *User) BeforeAppendModel(_ context.Context, query bun.Query) error {
+    switch query.(type) {
+    case *bun.InsertQuery:
+        return u.prepareInsert(time.Now().UTC()) // UUIDv7, timestamps, StatusSQL
+    case *bun.UpdateQuery:
+        return u.prepareUpdate(time.Now().UTC()) // UpdatedAt, StatusSQL
+    default:
+        return nil
     }
-    u.StatusSQL = status
-
-    return ctx, nil
 }
 
-func (u *User) BeforeUpdate(ctx context.Context) (context.Context, error) {
-    status := u.Status.String()
-    if status == "" {
-        return ctx, fmt.Errorf("invalid status value: %d", u.Status)
-    }
-    u.StatusSQL = status
-    u.UpdatedAt = time.Now()
-
-    return ctx, nil
-}
-
-func (u *User) AfterSelect(_ context.Context) error {
+func (u *User) AfterScanRow(_ context.Context) error {
     status, err := UserStatusFromString(u.StatusSQL)
     if err != nil {
         return fmt.Errorf("parse user status: %w", err)
@@ -370,22 +363,22 @@ func (u *User) AfterSelect(_ context.Context) error {
 }
 ```
 
-**Repository Implementation (go-pg):**
+**Repository Implementation (Bun):**
 ```go
 // internal/repository/postgres.go
 func (r *PostgresRepository) CreateUser(user *models.User) error {
-    if _, err := r.db.Model(user).Returning("*").Insert(); err != nil {
+    if _, err := r.db.NewInsert().Model(user).Returning("*").Exec(ctx); err != nil {
         return fmt.Errorf("insert user %s into db: %w", user.Email, err)
     }
     return nil
 }
 
 func (r *PostgresRepository) UserBy(user *models.User, getter UserGetter) error {
-    query := r.db.Model(user).Column("user.*")
-    if err := getter.Get(query, user); err != nil {
+    query := r.db.NewSelect().Model(user)
+    if err := getter.Get(query, user); err != nil { // getter works on *bun.SelectQuery
         return fmt.Errorf("parse getter: %w", err)
     }
-    if err := query.Select(); err != nil {
+    if err := query.Scan(ctx); err != nil { // sql.ErrNoRows when nothing matched
         return fmt.Errorf("get user from database by %s: %w", getter.String(), err)
     }
     return nil
@@ -394,9 +387,18 @@ func (r *PostgresRepository) UserBy(user *models.User, getter UserGetter) error 
 
 **Key Patterns:**
 - Use `Returning("*")` on inserts to populate DB defaults back into the model.
-- Use `Column("table.*")` to select all columns explicitly.
-- Apply getters via `WherePK()` or `Where()` for flexible queries.
-- Keep validation in `Validate()`; hooks handle DB string/enum conversions.
+- Apply getters via `WherePK()` or `Where("?TableAlias.? = ?", bun.Ident(col), value)` for flexible queries.
+- Map not-found with `errors.Is(err, sql.ErrNoRows)` (done in the service layer).
+- `PostgresRepository` holds a `bun.IDB`, so it can run on a `*bun.DB` or inside a `bun.Tx`.
+- The module opens `sql.OpenDB(pgdriver.NewConnector(...))`, applies `max_open_conns`/`max_idle_conns`/`conn_max_lifetime` to the `database/sql` pool, health-checks with `SELECT 1` and closes the pool in `Stop`.
+- Unit-test SQL without a database: `bun.NewDB(sql.OpenDB(pgdriver.NewConnector()), pgdialect.New())` never dials until a query runs, so `query.String()` renders SQL offline (see `internal/repository/user_getter_test.go`).
+- Integration tests run only when `TEST_DATABASE_URL` is set (see `internal/repository/integration_test.go`).
+
+**pgvector (opt-in example, not applied by default):**
+- Everything is in `docs/examples/pgvector/`: the migration (`documents` table, HNSW index, `updated_at` trigger), the `Document` model (`pgvector.Vector`, `Validate`, UUIDv7 hook) and copy steps. Nothing is in `db/migrations`, `internal/models` or `go.mod` by default.
+- The `vector` extension is created by infra / DB bootstrap with a privileged role; the example migration only checks `pg_extension` and fails with a clear message when it is missing.
+- Nearest-neighbor query: `db.NewSelect().Model(&docs).OrderExpr("embedding <=> ?", pgvector.NewVector(q)).Limit(5).Scan(ctx)`.
+- docker-compose and CI use `pgvector/pgvector:0.8.1-pg16` (PostgreSQL 16 plus the extension files) so the example can be tried locally.
 
 
 ### 5. Fast Health Checks
