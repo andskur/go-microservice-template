@@ -24,6 +24,14 @@ func setDefaults() {
 	viper.SetDefault("log.format", "text")
 	viper.SetDefault("log.level", "info")
 
+	// Tracing (OpenTelemetry) defaults: off; OTLP/gRPC to a local collector
+	viper.SetDefault("tracing.enabled", false)
+	viper.SetDefault("tracing.endpoint", "localhost:4317") // use 4318 with protocol=http
+	viper.SetDefault("tracing.protocol", "grpc")
+	viper.SetDefault("tracing.insecure", true) // plaintext, typical for an in-cluster/sidecar collector
+	viper.SetDefault("tracing.sample_ratio", 1.0)
+	viper.SetDefault("tracing.public_endpoint", false) // true on internet-facing edges (gateway)
+
 	// Database/Repository module defaults
 	viper.SetDefault("database.enabled", false)
 	viper.SetDefault("database.driver", "postgres")

@@ -47,8 +47,9 @@ func recoveryInterceptor() grpc.UnaryServerInterceptor {
 	) (resp interface{}, err error) {
 		defer func() {
 			if r := recover(); r != nil {
-				logger.FromContext(ctx).Errorf("grpc panic recovered: %v\n%s", r, debug.Stack())
-				err = status.Errorf(codes.Internal, "internal server error: %v", r)
+				// Log the panic type and stack only: the value may carry user data.
+				logger.FromContext(ctx).Errorf("grpc panic recovered: %T\n%s", r, debug.Stack())
+				err = status.Error(codes.Internal, "internal server error")
 			}
 		}()
 

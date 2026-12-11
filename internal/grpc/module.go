@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"google.golang.org/grpc"
+
 	proto "microservice-template/api/proto/userservice"
 	"microservice-template/config"
 	"microservice-template/internal/grpc/handlers"
@@ -17,6 +19,7 @@ type Module struct {
 	service service.IService
 	server  *Server
 	failed  chan error
+	tracing bool
 }
 
 // NewModule creates a new gRPC module instance.
@@ -25,6 +28,11 @@ func NewModule(cfg *config.GRPCConfig, svc service.IService) *Module {
 		config:  cfg,
 		service: svc,
 	}
+}
+
+// SetTracing enables OpenTelemetry server instrumentation. Call before Init.
+func (m *Module) SetTracing(enabled bool) {
+	m.tracing = enabled
 }
 
 // Name returns the module identifier.
@@ -36,7 +44,12 @@ func (m *Module) Name() string {
 func (m *Module) Init(_ context.Context) error {
 	logger.Log().Infof("initializing %s module on %s:%d", m.Name(), m.config.Host, m.config.Port)
 
-	server, err := NewServer(m.config)
+	var extra []grpc.ServerOption
+	if m.tracing {
+		extra = append(extra, TracingOption())
+	}
+
+	server, err := NewServer(m.config, extra...)
 	if err != nil {
 		return fmt.Errorf("create grpc server: %w", err)
 	}

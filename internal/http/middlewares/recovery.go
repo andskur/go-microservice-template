@@ -13,8 +13,8 @@ func Recovery() func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if err := recover(); err != nil {
-					// Log the panic with stack trace
-					logger.Log().Errorf("panic recovered: %v\nStack trace:\n%s", err, debug.Stack())
+					// Log the panic type and stack only: the value may carry user data.
+					logger.FromContext(r.Context()).Errorf("panic recovered: %T\nStack trace:\n%s", err, debug.Stack())
 
 					// Return 500 error
 					w.Header().Set("Content-Type", "application/json")

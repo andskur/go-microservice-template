@@ -15,6 +15,7 @@ import (
 
 	"microservice-template/config"
 	"microservice-template/internal/tlsconfig"
+	"microservice-template/internal/tracing"
 	"microservice-template/pkg/logger"
 )
 
@@ -28,7 +29,8 @@ type Server struct {
 }
 
 // NewServer creates a new gRPC server instance with configured middleware.
-func NewServer(cfg *config.GRPCConfig) (*Server, error) {
+// Extra options (e.g. TracingOption) are appended to the defaults.
+func NewServer(cfg *config.GRPCConfig, extra ...grpc.ServerOption) (*Server, error) {
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 
 	timeout, err := time.ParseDuration(cfg.Timeout)
@@ -74,6 +76,7 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 	if creds != nil {
 		opts = append(opts, grpc.Creds(creds))
 	}
+	opts = append(opts, extra...)
 
 	if cfg.NumStreamWorkers > 0 {
 		opts = append(opts, grpc.NumStreamWorkers(cfg.NumStreamWorkers))
@@ -102,6 +105,14 @@ func serverCredentials(cfg *config.TLSConfig) (credentials.TransportCredentials,
 
 	logger.Log().Infof("grpc server tls enabled (client auth: %s)", tlsconfig.ClientAuth(cfg))
 	return credentials.NewTLS(reloader.ServerConfig(tlsconfig.ClientAuth(cfg), "h2")), nil
+}
+
+// TracingOption returns the OpenTelemetry stats handler: server spans and
+// trace context extraction from incoming metadata, using the global
+// TracerProvider/propagator. Health checks are not traced; status messages
+// are kept out of spans (see tracing.ScrubStatusMessages).
+func TracingOption() grpc.ServerOption {
+	return grpc.StatsHandler(tracing.GRPCServerHandler())
 }
 
 // RegisterHealthService registers the standard gRPC health check service.
