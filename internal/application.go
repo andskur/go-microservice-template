@@ -216,27 +216,25 @@ func (app *App) serve(ctx context.Context) error {
 
 // Stop gracefully shuts down all modules.
 func (app *App) Stop() error {
-	// Create context with timeout for graceful shutdown
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
 	// Fail readiness first, then (optionally) wait so the pod leaves the
-	// Service endpoints while its transports still serve.
+	// Service endpoints while its transports still serve. The delay is capped
+	// by health.MaxShutdownDelay and does not use the modules' stop budget.
 	app.modules.BeginShutdown()
 	if app.health != nil {
 		if delay := app.health.ShutdownDelay(); delay > 0 {
 			logger.Log().Infof("readiness off, waiting %s before stopping modules", delay)
-			timer := time.NewTimer(delay)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-			}
+			time.Sleep(delay)
 		}
 	}
 
+	// The modules get their own 30s to stop, after the delay.
+	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	defer cancel()
 	return app.modules.StopAll(ctx)
 }
+
+// stopTimeout bounds StopAll during graceful shutdown.
+const stopTimeout = 30 * time.Second
 
 // Config returns the application configuration.
 func (app *App) Config() *config.Scheme {

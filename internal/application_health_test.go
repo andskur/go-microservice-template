@@ -121,13 +121,13 @@ func TestApp_HealthPortLifecycle(t *testing.T) {
 		t.Fatalf("Stop returned after %s, before the 500ms shutdown delay", elapsed)
 	}
 
-	// The first module to stop still saw the health port serving, with both
-	// probes failing.
+	// The first module to stop still saw the health port serving: readiness
+	// failing, liveness still 200 (the drain must not get the pod killed).
 	if !recorder.healthServing {
 		t.Fatal("health port must still serve while other modules stop")
 	}
-	if recorder.readyAtStop != http.StatusServiceUnavailable || recorder.liveAtStop != http.StatusServiceUnavailable {
-		t.Fatalf("probes while stopping: ready=%d live=%d, want 503/503", recorder.readyAtStop, recorder.liveAtStop)
+	if recorder.readyAtStop != http.StatusServiceUnavailable || recorder.liveAtStop != http.StatusOK {
+		t.Fatalf("probes while stopping: ready=%d live=%d, want 503/200", recorder.readyAtStop, recorder.liveAtStop)
 	}
 	if err := app.health.HealthCheck(context.Background()); err == nil {
 		t.Fatal("health port must be stopped after Stop")
