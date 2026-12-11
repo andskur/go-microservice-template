@@ -39,14 +39,19 @@ func setDefaults() {
 	viper.SetDefault("grpc.max_send_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.max_recv_msg_size", 60*1024*1024)
 	viper.SetDefault("grpc.num_stream_workers", 0)
+	setTLSDefaults("grpc.tls", grpcServerTLSDefaults)
 
-	// gRPC Client module defaults
+	// Named gRPC clients (grpc_clients.<name>.*) get their defaults per name in
+	// RegisterGRPCClients, once the names are known from the config file and env.
+
+	// Legacy single gRPC client (deprecated, see Scheme.GRPCClient)
 	viper.SetDefault("grpc_client.enabled", false)
 	viper.SetDefault("grpc_client.address", "localhost:9090")
 	viper.SetDefault("grpc_client.timeout", "30s")
 	viper.SetDefault("grpc_client.keep_alive.time", "10s")
 	viper.SetDefault("grpc_client.keep_alive.timeout", "1s")
 	viper.SetDefault("grpc_client.keep_alive.permit_without_stream", true)
+	setTLSDefaults("grpc_client.tls", clientTLSDefaults)
 
 	// HTTP module defaults
 	viper.SetDefault("http.enabled", false)
@@ -56,6 +61,13 @@ func setDefaults() {
 	viper.SetDefault("http.swagger_spec", "./api/swagger.yaml")
 	viper.SetDefault("http.mock_auth", false)
 	viper.SetDefault("http.admin_emails", []string{})
+
+	// Health port defaults (plaintext probes for Kubernetes; env HEALTH_ENABLED, HEALTH_PORT)
+	viper.SetDefault("health.enabled", false)
+	viper.SetDefault("health.host", "0.0.0.0")
+	viper.SetDefault("health.port", 8081)
+	viper.SetDefault("health.shutdown_delay", "0s")
+	viper.SetDefault("health.readiness_exempt", []string{})
 
 	// CORS defaults
 	viper.SetDefault("http.cors.enabled", true)
@@ -78,7 +90,7 @@ func setDefaults() {
 	// WebSocket module defaults
 	viper.SetDefault("websocket.enabled", false)
 	viper.SetDefault("websocket.host", "0.0.0.0")
-	viper.SetDefault("websocket.port", 8081)
+	viper.SetDefault("websocket.port", 8082)
 	viper.SetDefault("websocket.timeout", "30s")
 	viper.SetDefault("websocket.read_buffer_size", 1024)
 	viper.SetDefault("websocket.write_buffer_size", 1024)

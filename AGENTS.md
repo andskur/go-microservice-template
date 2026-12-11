@@ -99,7 +99,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Module dependencies: use constructor injection (type-safe, explicit); allow nil for optional deps and handle gracefully.
 - Keep modules focused and single-purpose; make Init() idempotent.
 - Use goroutines in Start() for background work; respect context timeout in Stop().
-- HealthCheck() must be fast (< 2s); log all lifecycle events.
+- HealthCheck() must be fast (< 2s); log all lifecycle events. It feeds the readiness probe (`/ready` on the health port), so check only this pod's own resources.
 - Models live in `internal/models` and stay pure (no DB hooks/tags) when DB is not in use; when database is enabled with go-pg, models include go-pg struct tags and hooks for UUID/status/timestamps.
 - See `docs/MODULE_DEVELOPMENT.md` for detailed guide.
 
@@ -133,45 +133,45 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Add conversion helpers under `internal/grpc/` for model↔proto mappings.
 
 ### gRPC Client Module
-- Optional; enabled via `grpc_client.enabled=true` in config.
-- Config struct: `config.GRPCClientConfig` (`grpc_client.*` keys), defaults in `config/init.go`.
-- Hybrid architecture: pure gRPC client in `pkg/userservice/`, module wrapper in `internal/grpcclient/`.
-- Client library: `pkg/userservice/` provides gRPC client interface working with proto types only; no internal/ dependencies.
-- Module wrapper: `internal/grpcclient/` implements `module.Module` (Init/Start/Stop/HealthCheck) and `IClient` interface.
-- Conversions: `internal/grpcclient/conversions.go` converts proto ↔ `internal/models` domain types at module boundary.
-- Registration: infrastructure level (after database, before service); no dependency on service layer.
-- HTTP integration: HTTP module receives `grpcclient.IClient` interface; handlers use it to fetch from external services.
-- Service independence: service layer handles local business logic only; does NOT depend on grpcClient.
-- Health check: simple client initialization check; actual RPC calls use per-request timeouts.
-- Graceful shutdown: closes gRPC connection in `Stop()`.
-- Error handling: module maps gRPC errors (not found, unavailable) to domain errors; handlers return 503 when client is nil.
-- Keep-alive: configurable via `grpc_client.keep_alive.*` for connection health.
-- Interface-based: `IClient` interface enables easy mocking in tests; mock implementation in `internal/grpcclient/mock/`.
+- Named clients: one per peer service, configured under `grpc_clients.<name>.*` (env `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_WAITLIST_ADDRESS`). None by default; a declared client is enabled (set `enabled: false` to switch one off) and needs an `address`.
+- Per-client fields: `address`, `enabled` (default true), `timeout` (default `30s`, default deadline for unary calls without one), `keep_alive.{time,timeout,permit_without_stream}` (`10s`, `1s`, true).
+- Config struct: `config.GRPCClientConfig`; `Scheme.GRPCClients map[string]*GRPCClientConfig`. Defaults are set per name by `config.RegisterGRPCClients(os.Environ())` (called in `cmd/root` before `Unmarshal`), because viper cannot discover map keys from env on its own. Names match `^[a-z][a-z0-9_]*$` and must not end in `_keep_alive` or `_tls`; an unknown field is a startup error, in env (`GRPC_CLIENTS_*`) and in the config file (`grpc_clients.<name>.*`, including `tls.*`; `grpc.tls` and `grpc_client.tls` keys, in the file and in `GRPC_TLS_*` / `GRPC_CLIENT_TLS_*` env, are checked by `config.ValidateTLSKeys(os.Environ())`).
+- `Scheme.EnabledGRPCClients()` returns enabled clients and validates them; it maps the deprecated single `grpc_client.*` (when enabled) to the client `users` unless `grpc_clients.users` exists.
+- Module: `internal/grpcclient.Module` is one named connection; `Name()` is `grpc-client:<name>`, so each client has its own lifecycle and health check in the module manager and `/health`.
+- Concurrency: `Clients` is immutable after `NewClients` and safe for concurrent use; each `Module` guards its connection with a lock.
+- Lookup: `grpcclient.Clients` holds the modules (`App.GRPCClients()`); fetch a typed client with `grpcclient.Client(clients, "<name>", <pb>.New<Service>Client)`. Errors: `ErrClientNotConfigured` (unknown/disabled name), `ErrNotInitialized` (before Init / after Stop).
+- Registration: infrastructure level (after database, before service) in `registerGRPCClients()`; modules sorted by name; initialized before transports so wiring can fetch stubs.
+- Health check: fails only when the client is not initialized or shut down, never because the peer is unreachable (avoids cascading unhealthy status); calls then fail with `Unavailable`.
+- Graceful shutdown: `Stop()` closes the connection; idempotent.
+- Transport: plaintext by default; per-client TLS/mTLS via `grpc_clients.<name>.tls.*` (see gRPC TLS / mTLS below).
+- Example domain client: `grpcclient.UserClient` (on the `users` client) wraps `pkg/userservice` (proto types only, `NewFromConn`) and converts to `internal/models`; it implements `grpcclient.IClient` (domain methods only). HTTP module receives `grpcclient.IClient` (nil when `users` is not configured → 503).
+- Mock: `internal/grpcclient/mock.GRPCClient` implements `IClient`. Generated stubs are interfaces; fake them directly in handler tests.
+
+### gRPC TLS / mTLS
+- Shared `config.TLSConfig` (`enabled`, `cert_file`, `key_file`, `ca_file`, `require_client_cert` (server, default true), `server_name` (clients), `reload_interval` (default "30s")) under `grpc.tls`, `grpc_client.tls`, `grpc_clients.<name>.tls`; off (plaintext) by default. Named-client TLS keys are in `grpcClientDefaults` (strict, file and env); server keys in `grpcServerTLSDefaults` (`config/tls.go`, file keys checked strictly); `server_name` on a server and `require_client_cert` on a client fail Init.
+- `pkg/tlsreload`: transport-agnostic `Reloader` (re-reads cert/key/CA on handshake at most once per interval, content-compared, keeps previous material on errors); `ServerConfig(clientAuth, nextProtos...)` uses `GetConfigForClient`, `ClientConfig(serverName)` uses `GetClientCertificate`. TLS 1.2 minimum.
+- `internal/tlsconfig`: validates `config.TLSConfig` and builds reloaders (`NewServerReloader`, `NewClientReloader`, `ClientAuth`); validation errors fail Init.
+- gRPC server: `serverCredentials` in `internal/grpc/server.go`; clients: `transportCredentials` in `internal/grpcclient/credentials.go` (per-handshake TLS config), used by `dialOptions` in `internal/grpcclient/module.go` (the single place client credentials are set).
+- Tests generate certs with `pkg/tlsreload/tlstest` into `t.TempDir()`; no fixtures committed.
 
 ### gRPC Client Patterns
-- Location: hybrid - pure gRPC client in `pkg/<servicename>/`, module wrapper in `internal/grpcclient/`.
-- Separation: pkg works with proto types only; module handles proto ↔ domain conversions at boundary.
-- Interface: `IClient` interface in `internal/grpcclient/interface.go` for testability; Module implements it.
-- Mock: `internal/grpcclient/mock/` provides mock implementation for handler tests.
-- Conversions: live in `internal/grpcclient/conversions.go`; convert between proto and `internal/models`.
-- HTTP integration: inject `grpcclient.IClient` into HTTP module constructor; pass to handlers needing external data.
+- Prefer generated stubs from `grpcclient.Client(...)` for new peers; add a domain wrapper (like `UserClient` + conversions) only when transports should see domain types.
+- Keep client names in constants next to the wiring; fetch stubs once during wiring in `internal/application.go`, not per request.
+- Separation: pkg works with proto types only; conversions live in `internal/grpcclient/conversions.go`.
 - Handler patterns: handlers decide strategy (external only, local only, fallback, aggregate); currently external only with 503 if unavailable.
-- Service independence: service layer handles local logic; no external client dependencies.
-- Error mapping: module wraps gRPC errors with context; handlers check error strings and map to HTTP status.
-- Timeout: use per-request context timeouts from config; keep-alive for connection health.
-- Lifecycle: Init establishes connection, Stop closes; Start is no-op; HealthCheck verifies client initialized.
-- Testing: use `mock.GRPCClient` for handler tests; test conversions separately; module lifecycle tests verify Init/Start/Stop.
+- Service independence: the example service layer has no external client dependencies; inject a stub into a service when it needs one.
+- Error mapping: domain client wraps gRPC errors with context; handlers check errors and map to HTTP status.
+- Timeout: connection applies the client `timeout` to unary calls without a deadline; set a deadline on ctx for other values and for streams.
+- Testing: `mock.GRPCClient` or a fake stub for handler tests; lifecycle/lookup tests can dial a local `grpc.NewServer()` on `127.0.0.1:0`.
 
 ### Adding a New External Service Client
 1. Add the proto to the shared protocols repo and pull it (`make proto-update`), then `make generate-proto`.
-2. Create client library in `pkg/<servicename>/`: interface (proto types), implementation, unit tests.
-3. Create or extend module in `internal/grpcclient/`: add methods + conversions for new service.
-4. Add config if new service (or extend existing `GRPCClientConfig` with service-specific settings).
-5. Register module in `internal/application.go` at infrastructure level (after database, before service).
-6. Inject module into HTTP (or other transport) that needs external data access via `IClient` interface.
-7. Update handlers to use new external service methods; handle nil client gracefully (return 503).
-8. Add tests: mock for handler tests, conversion tests, module lifecycle tests.
-9. Document in README.md with configuration and usage examples.
+2. Configure the client: `GRPC_CLIENTS_<NAME>_ADDRESS=<host:port>` (or `grpc_clients.<name>.address`). No config code is needed.
+3. In `internal/application.go`, after the client modules are initialized, fetch the stub: `grpcclient.Client(app.grpcClients, "<name>", <pb>.New<Service>Client)`; decide whether a missing client is fatal or optional.
+4. Inject the stub (an interface) into the transport or service that needs it; handle a nil client gracefully (return 503).
+5. Optional: domain wrapper in `internal/grpcclient/` with conversions (see `users.go`), plus a mock.
+6. Add tests: fake stub or mock for handler tests, conversion tests.
+7. Document the client name and env vars in README.md.
 
 ### HTTP Module
 - Optional; enabled via `http.enabled=true` in config.
@@ -310,7 +310,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 websocket:
   enabled: true
   host: "0.0.0.0"
-  port: 8081
+  port: 8082
   max_message_size: 512000  # 500KB
   ping_interval: "54s"
   pong_wait: "60s"
@@ -323,8 +323,8 @@ websocket:
 - Test module lifecycle with `go test ./internal/websocket/...`.
 - Integration tests use real WebSocket connections via `gorilla/websocket` client.
 - Test pub/sub: connect multiple clients, subscribe to room, verify message delivery.
-- Health check: `curl http://localhost:8081/health`.
-- Manual testing: `wscat -c ws://localhost:8081/ws`.
+- Health check: `curl http://localhost:8082/health`.
+- Manual testing: `wscat -c ws://localhost:8082/ws`.
 
 ### WebSocket Custom Handlers
 - Extend `HandleMessage()` in `internal/websocket/handlers.go` for custom message types.
@@ -347,6 +347,14 @@ websocket:
 - URLs are logged via `redactURLs` (userinfo replaced); never log `config.URL` directly.
 - HealthCheck: own state only (fails before Init or when the connection is closed, not during reconnect); `Ping(ctx)` checks reachability. docker-compose has a `nats` service (`-js`, monitoring 8222).
 - Tests: embedded `nats-server` (JetStream, `t.TempDir()` store, random port); `go test -race ./internal/nats/...`.
+
+### Health Port (Kubernetes probes)
+- Module: `internal/health/`; own plaintext `http.Server`, separate from the HTTP API module (which may use mTLS). Off by default: `health.enabled` / `HEALTH_ENABLED`, `health.port` / `HEALTH_PORT` (8081), `health.host`, `health.shutdown_delay`, `health.readiness_exempt`.
+- `GET /health` (liveness): 200 while the process runs, also during the shutdown drain (it stops answering when the listener closes). Checks for `/ready` run concurrently with a 1s budget (`module.Manager.HealthCheckAll` returns by the ctx deadline even if a check hangs). `health.shutdown_delay` is at most 30s; StopAll gets its own 30s after it. `GET /ready` (readiness): 200 only when every registered module's `HealthCheck` passes; 503 once `module.Manager.BeginShutdown()` runs (App.Stop calls it before stopping anything).
+- Registered first in `registerModules()` so it starts first and stops last. Don't register modules before it.
+- Readiness = the pod's own state. Never make a module's `HealthCheck` depend on a peer service (gRPC clients report healthy unless shut down). For a dependency whose outage the pod tolerates (fail-open cache), implement `ReadinessExempter` (`ReadinessExempt() bool`) or list the module in `health.readiness_exempt`.
+- JSON bodies hold per-module status only; never put error text or secrets in them.
+- Not part of the Kubernetes Service; only the kubelet talks to it. WebSocket defaults to 8082 so the two never clash.
 
 ### Repository Layer with go-pg
 - Repository module wraps `*pg.DB` connection and implements `IRepository` interface.
@@ -419,7 +427,7 @@ websocket:
 - Binary name in Dockerfile COPY/ENTRYPOINT must match Makefile `APP` variable.
 - Current binary: `/microservice-template` (synced with `APP:=microservice-template`).
 - `make rename` updates Dockerfile automatically.
-- Build: `docker build -t microservice-template .`
+- Build: `docker build -t microservice-template .`; `--build-arg VERSION=vX.Y.Z` overrides the embedded version tag (`make build TAG=...`), otherwise it comes from `git describe` when `.git` is in the context.
 - Run: `docker run --rm microservice-template` (defaults to `serve`).
 - Best practices: use `.dockerignore` to reduce context; multi-stage keeps final image minimal.
 - Cross-compilation: override `GOOS`/`GOARCH` on `make build` before docker build if needed.
@@ -437,11 +445,12 @@ websocket:
 - Sync updates: `make template-fetch` then `make template-sync` (optionally with tag ref).
 - After sync: resolve conflicts if any, run `make test`/`make build`, commit separately (e.g., `chore: sync from template vX.Y.Z`).
 - Likely conflict files: README.md, AGENTS.md, config/scheme.go, config/init.go, internal/application.go, Makefile.
+- Syncing past the named gRPC clients change: replace `GRPC_CLIENT_*` env with `GRPC_CLIENTS_USERS_*` (old keys still work, deprecated); `grpcclient.NewModule` now takes a name; `grpcclient.IClient` lost its lifecycle methods; the module/health key `grpc-client` became `grpc-client:users` (one `grpc-client:<name>` per client).
 
 ## CI/CD
 - Workflows: `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
 - CI: lint/test/build on PRs and `main` via `make lint`, `make test`, `make build`.
-- Release: reruns lint/test/build, auto-tags incrementally (`v1`, `v2`, …), creates GitHub release on `main`.
+- Release: reruns lint/test/build, computes the next semver tag `vX.Y.Z` from conventional commits (full messages, so `* feat: ...` lines in a squash body count; rules in `scripts/semver-bump.sh`, tests in `scripts/test-semver.sh`), creates the GitHub release on `main`, then (optional) pushes the image to `vars.REGISTRY`/`vars.REGISTRY_NAMESPACE` with `secrets.REGISTRY_USERNAME`/`REGISTRY_PASSWORD` under the same tag, and (optional) commits `image.tag` to a GitOps repo (`vars.DEPLOY_REPO`, `secrets.DEPLOY_TOKEN`, default path `staging/<service>/values.yaml`). Unconfigured steps skip with a notice. See README "Releases and images".
 - Branch protection recommended: require CI checks (`lint`, `test`, `build`) to pass before merging to `main` and limit direct pushes.
 
 ## Versioning

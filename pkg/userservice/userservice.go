@@ -42,7 +42,18 @@ var codeReason = map[codes.Code]string{
 	codes.Unauthenticated:    "unauthenticated",
 }
 
-// New creates a new user service client.
+// NewFromConn creates a user service client on an existing connection, such
+// as one owned by a named gRPC client module. The connection stays owned by the
+// caller: Close does not close it. A timeout <= 0 adds no per-call deadline
+// (the connection may already apply one, as the grpcclient module does).
+func NewFromConn(conn grpc.ClientConnInterface, timeout time.Duration) IUserServiceClient {
+	return &Client{
+		client:  proto.NewUserServiceClient(conn),
+		timeout: timeout,
+	}
+}
+
+// New creates a new user service client that dials and owns its connection.
 func New(address string, timeout time.Duration, kacp keepalive.ClientParameters) (IUserServiceClient, error) {
 	c := &Client{
 		addr:    address,
@@ -74,7 +85,7 @@ func (c *Client) initConn(kacp keepalive.ClientParameters) error {
 
 // UserByEmail retrieves a user by email address.
 func (c *Client) UserByEmail(ctx context.Context, email string) (*proto.User, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := c.withTimeout(ctx)
 	defer cancel()
 
 	req := &proto.EmailRequest{Email: email}
@@ -89,7 +100,7 @@ func (c *Client) UserByEmail(ctx context.Context, email string) (*proto.User, er
 
 // UserByUUID retrieves a user by UUID bytes.
 func (c *Client) UserByUUID(ctx context.Context, uuidBytes []byte) (*proto.User, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := c.withTimeout(ctx)
 	defer cancel()
 
 	req := &proto.UUIDRequest{Uuid: uuidBytes}
@@ -104,7 +115,7 @@ func (c *Client) UserByUUID(ctx context.Context, uuidBytes []byte) (*proto.User,
 
 // CreateUser creates a new user.
 func (c *Client) CreateUser(ctx context.Context, req *proto.CreateUserRequest) (*proto.User, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	ctx, cancel := c.withTimeout(ctx)
 	defer cancel()
 
 	resp, err := c.client.CreateUser(ctx, req)
@@ -115,7 +126,15 @@ func (c *Client) CreateUser(ctx context.Context, req *proto.CreateUserRequest) (
 	return resp, nil
 }
 
-// Close closes the gRPC connection.
+// withTimeout applies the client timeout, if any, to ctx.
+func (c *Client) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.timeout <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, c.timeout)
+}
+
+// Close closes the gRPC connection if the client owns it (see New).
 func (c *Client) Close() error {
 	if c.conn != nil {
 		return c.conn.Close()

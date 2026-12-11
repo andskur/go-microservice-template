@@ -31,7 +31,7 @@ The WebSocket module provides:
 ```
                                     ┌─────────────────┐
                                     │   HTTP Server   │
-                                    │   (port 8081)   │
+                                    │   (port 8082)   │
                                     └────────┬────────┘
                                              │
                               ┌──────────────┼──────────────┐
@@ -68,7 +68,7 @@ The WebSocket module provides:
 
 ```bash
 export WEBSOCKET_ENABLED=true
-export WEBSOCKET_PORT=8081
+export WEBSOCKET_PORT=8082
 ```
 
 ### 2. Run the Service
@@ -84,18 +84,18 @@ make run
 npm install -g wscat
 
 # Connect
-wscat -c ws://localhost:8081/ws
+wscat -c ws://localhost:8082/ws
 ```
 
 ### 4. Test Pub/Sub
 
 ```bash
 # Terminal 1: Connect client 1
-wscat -c ws://localhost:8081/ws
+wscat -c ws://localhost:8082/ws
 > {"type":"subscribe","room":"chat"}
 
 # Terminal 2: Connect client 2
-wscat -c ws://localhost:8081/ws
+wscat -c ws://localhost:8082/ws
 > {"type":"subscribe","room":"chat"}
 > {"type":"publish","room":"chat","data":{"message":"Hello!"}}
 
@@ -110,7 +110,7 @@ wscat -c ws://localhost:8081/ws
 websocket:
   enabled: true
   host: "0.0.0.0"
-  port: 8081
+  port: 8082
   timeout: "30s"
   read_buffer_size: 1024
   write_buffer_size: 1024
@@ -129,7 +129,7 @@ websocket:
 ```bash
 WEBSOCKET_ENABLED=true
 WEBSOCKET_HOST=0.0.0.0
-WEBSOCKET_PORT=8081
+WEBSOCKET_PORT=8082
 WEBSOCKET_TIMEOUT=30s
 WEBSOCKET_READ_BUFFER_SIZE=1024
 WEBSOCKET_WRITE_BUFFER_SIZE=1024
@@ -147,7 +147,7 @@ WEBSOCKET_LIMITS_MAX_CONNECTIONS_PER_ROOM=1000
 |--------|------|---------|-------------|
 | `enabled` | bool | false | Enable WebSocket module |
 | `host` | string | "0.0.0.0" | Server host interface |
-| `port` | int | 8081 | Server port |
+| `port` | int | 8082 | Server port |
 | `timeout` | string | "30s" | Connection timeout |
 | `read_buffer_size` | int | 1024 | Read buffer size in bytes |
 | `write_buffer_size` | int | 1024 | Write buffer size in bytes |
@@ -337,7 +337,7 @@ class WebSocketClient {
 }
 
 // Usage
-const client = new WebSocketClient('ws://localhost:8081/ws');
+const client = new WebSocketClient('ws://localhost:8082/ws');
 
 client
   .on('connected', (msg) => {
@@ -377,7 +377,7 @@ type Message struct {
 }
 
 func main() {
-    conn, _, err := websocket.DefaultDialer.Dial("ws://localhost:8081/ws", nil)
+    conn, _, err := websocket.DefaultDialer.Dial("ws://localhost:8082/ws", nil)
     if err != nil {
         log.Fatal(err)
     }
@@ -535,16 +535,16 @@ go test -v ./internal/websocket/... -run TestWebSocket_Integration
 
 ```bash
 # Basic connection test
-wscat -c ws://localhost:8081/ws
+wscat -c ws://localhost:8082/ws
 
 # With headers
-wscat -c ws://localhost:8081/ws -H "Authorization: Bearer token"
+wscat -c ws://localhost:8082/ws -H "Authorization: Bearer token"
 ```
 
 ### Testing with curl (health endpoint)
 
 ```bash
-curl http://localhost:8081/health
+curl http://localhost:8082/health
 # {"status":"healthy","clients":0,"rooms":0}
 ```
 
@@ -632,7 +632,7 @@ Key metrics to track:
 websocket:
   enabled: true
   host: "0.0.0.0"
-  port: 8081
+  port: 8082
   timeout: "30s"
   read_buffer_size: 2048
   write_buffer_size: 2048

@@ -26,7 +26,7 @@ Services
 ## Microservices
 
 ### users-service (gRPC + DB)
-- Modules: grpc (on), repository (on), service (on), http (off), grpc_client (off)
+- Modules: grpc (on), repository (on), service (on), http (off), grpc_clients (none)
 - Database: Postgres, db name `users_service_db`, migration for users table with unique email
 - Business logic:
   - CreateUser: validate input, check email uniqueness, generate UUID, status ACTIVE, insert, return user
@@ -39,12 +39,12 @@ Services
 - Tests: model validation, repository (with DB), service (mock repo), gRPC handlers (mock service)
 
 ### users-api (HTTP gateway with gRPC client)
-- Modules: http (on), grpc_client (on), service (on/minimal), repository (off)
+- Modules: http (on), grpc_clients (users), service (on/minimal), repository (off)
 - No database
 - Business logic: proxy HTTP → gRPC, map errors (not found→404, invalid→400, conflict→409, unavailable→503); handle nil grpc client with 503
 - Config (example env):
   - HTTP_ENABLED=true, HTTP_PORT=8080, HTTP_MOCK_AUTH=true
-  - GRPC_CLIENT_ENABLED=true, GRPC_CLIENT_ADDRESS=users-service:9090
+  - GRPC_CLIENTS_USERS_ADDRESS=users-service:9090 (named client `users`)
   - DATABASE_ENABLED=false
   - Modules are disabled by default; set env vars explicitly.
 - Swagger endpoints:

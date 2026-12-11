@@ -204,3 +204,57 @@ func TestInitializeConfig_MissingExplicitConfigFileFails(t *testing.T) {
 		t.Fatalf("expected error for missing explicit config file")
 	}
 }
+
+func TestInitializeConfig_NamedGRPCClientsFromEnv(t *testing.T) {
+	resetViper(t)
+	t.Cleanup(func() { resetViper(t) })
+
+	t.Setenv("GRPC_CLIENTS_WAITLIST_ADDRESS", "waitlist:9090")
+	t.Setenv("GRPC_CLIENTS_ORACLE_ADDRESS", "oracle:9090")
+	t.Setenv("GRPC_CLIENTS_ORACLE_TIMEOUT", "5s")
+
+	cfg := &config.Scheme{}
+	if err := initializeConfig(newTestCmd(), cfg); err != nil {
+		t.Fatalf("initializeConfig returned error: %v", err)
+	}
+
+	clients, err := cfg.EnabledGRPCClients()
+	if err != nil {
+		t.Fatalf("EnabledGRPCClients: %v", err)
+	}
+	if len(clients) != 2 {
+		t.Fatalf("expected 2 clients, got %v", clients)
+	}
+	if clients["waitlist"].Address != "waitlist:9090" || clients["oracle"].Timeout != "5s" {
+		t.Fatalf("unexpected clients: waitlist=%+v oracle=%+v", clients["waitlist"], clients["oracle"])
+	}
+}
+
+func TestInitializeConfig_RejectsUnknownGRPCClientEnv(t *testing.T) {
+	resetViper(t)
+	t.Cleanup(func() { resetViper(t) })
+
+	t.Setenv("GRPC_CLIENTS_WAITLIST_ADDR", "waitlist:9090")
+
+	if err := initializeConfig(newTestCmd(), &config.Scheme{}); err == nil {
+		t.Fatal("expected an error for a misspelled GRPC_CLIENTS_* variable")
+	}
+}
+
+func TestInitializeConfig_RejectsUnknownTLSEnv(t *testing.T) {
+	for _, kv := range [][2]string{
+		{"GRPC_TLS_SERVER_NAME", "svc"},
+		{"GRPC_TLS_CA_FILEE", "/ca.pem"},
+		{"GRPC_CLIENT_TLS_BOGUS", "x"},
+	} {
+		t.Run(kv[0], func(t *testing.T) {
+			resetViper(t)
+			t.Cleanup(func() { resetViper(t) })
+			t.Setenv(kv[0], kv[1])
+
+			if err := initializeConfig(newTestCmd(), &config.Scheme{}); err == nil {
+				t.Fatalf("expected an error for %s", kv[0])
+			}
+		})
+	}
+}
