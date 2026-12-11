@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
 
 	"microservice-template/config"
+	"microservice-template/internal/tlsconfig"
 	"microservice-template/pkg/logger"
 )
 
@@ -32,6 +34,12 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 	timeout, err := time.ParseDuration(cfg.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("parse timeout: %w", err)
+	}
+
+	// Validate TLS before binding so a misconfiguration does not leak a listener.
+	creds, err := serverCredentials(cfg.TLS)
+	if err != nil {
+		return nil, err
 	}
 
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
@@ -63,6 +71,10 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 		grpc.MaxRecvMsgSize(cfg.MaxRecvMsgSize),
 	}
 
+	if creds != nil {
+		opts = append(opts, grpc.Creds(creds))
+	}
+
 	if cfg.NumStreamWorkers > 0 {
 		opts = append(opts, grpc.NumStreamWorkers(cfg.NumStreamWorkers))
 	}
@@ -74,6 +86,22 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 		listener: listener,
 		server:   server,
 	}, nil
+}
+
+// serverCredentials returns TLS credentials whose certificate and client CA
+// bundle are reloaded on change, or nil (plaintext) when TLS is not enabled.
+func serverCredentials(cfg *config.TLSConfig) (credentials.TransportCredentials, error) {
+	if !tlsconfig.Enabled(cfg) {
+		return nil, nil
+	}
+
+	reloader, err := tlsconfig.NewServerReloader(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	logger.Log().Infof("grpc server tls enabled (client auth: %s)", tlsconfig.ClientAuth(cfg))
+	return credentials.NewTLS(reloader.ServerConfig(tlsconfig.ClientAuth(cfg), "h2")), nil
 }
 
 // RegisterHealthService registers the standard gRPC health check service.

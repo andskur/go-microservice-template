@@ -85,7 +85,7 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Servicio | Orquestador de lógica de negocio (deps opcionales) | n/a | ✅ Implementado (siempre registrado; repositorio opcional) |
 | HTTP | Servidor API REST HTTP con Swagger/OpenAPI | `http` | ✅ Implementado (habilitado cuando `http.enabled` es true) |
 | Servidor gRPC | Servidor API gRPC | `grpc` | ✅ Implementado (habilitado cuando `grpc.enabled` es true) |
-| Cliente gRPC | Cliente de servicio externo para comunicación entre microservicios | `grpc_client` | ✅ Implementado (habilitado cuando `grpc_client.enabled` es true) |
+| Clientes gRPC | Clientes con nombre para llamar a servicios pares, un módulo por cliente | `grpc_clients.<nombre>` | ✅ Implementado (ninguno por defecto; un cliente se activa al definir su dirección) |
 | WebSocket | Servidor WebSocket con pub/sub y gestión de salas | `websocket` | ✅ Implementado (habilitado cuando `websocket.enabled` es true) |
 | Puerto de salud | Sondas liveness/readiness en texto plano para Kubernetes | `health` | ✅ Implementado (habilitado cuando `health.enabled` es true) |
 
@@ -230,30 +230,44 @@ Para una guía detallada de desarrollo HTTP que incluye agregar nuevos endpoints
 
 ### Configuración del cliente gRPC
 
-El módulo de cliente gRPC habilita la comunicación con microservicios gRPC externos. Los manejadores HTTP usan el cliente para obtener datos de servicios externos, haciendo esta plantilla ideal para patrones de gateway/BFF (Backend para Frontend).
+El módulo de cliente gRPC permite que un servicio llame a varios servicios gRPC pares, cada uno mediante un **cliente con nombre** (por ejemplo, un gateway que llama a `waitlist`, `oracle` y `notifications`). Los manejadores HTTP o los servicios obtienen un cliente tipado por su nombre, lo que hace esta plantilla ideal para patrones de gateway/BFF (Backend para Frontend).
 
 **Resumen de arquitectura:**
-- **Enfoque híbrido**: Cliente gRPC puro en `pkg/userservice/` (solo tipos proto) + envoltorio de módulo en `internal/grpcclient/` (conversiones + ciclo de vida)
-- **Integración HTTP**: Los manejadores HTTP reciben grpcClient como dependencia y lo usan para obtener datos de servicios externos
+- **Un módulo por cliente**: cada cliente en `grpc_clients.<nombre>` es su propio módulo `grpc-client:<nombre>` (una conexión, su propio Init/Stop y health check en el gestor de módulos y en `/health`).
+- **Búsqueda tipada por nombre**: `grpcclient.Client(app.GRPCClients(), "waitlist", waitlistv1.NewWaitlistServiceClient)` devuelve un `waitlistv1.WaitlistServiceClient` sobre la conexión de ese cliente, o `grpcclient.ErrClientNotConfigured`.
+- **Cliente de dominio de ejemplo**: `grpcclient.UserClient` envuelve el cliente puro de `pkg/userservice/` (solo tipos proto) y convierte a `internal/models`; el ejemplo HTTP usa el cliente llamado `users`.
 - **Independencia del servicio**: La capa de servicio permanece enfocada únicamente en la lógica de negocio local
 
-**Habilitar cliente gRPC:**
+**Habilitar clientes** (desactivados por defecto; definir una dirección activa el cliente):
 ```bash
-export GRPC_CLIENT_ENABLED=true
-export GRPC_CLIENT_ADDRESS="user-service:9090"
-export GRPC_CLIENT_TIMEOUT="30s"
+export GRPC_CLIENTS_WAITLIST_ADDRESS="waitlist:9090"
+export GRPC_CLIENTS_ORACLE_ADDRESS="oracle:9090"
+export GRPC_CLIENTS_ORACLE_TIMEOUT="10s"
 
 # Ejecutar el servicio
 make run
 ```
 
-**Opciones de configuración:**
-- `grpc_client.enabled` - Habilitar/deshabilitar cliente (predeterminado: false)
-- `grpc_client.address` - Dirección del servicio externo (predeterminado: "localhost:9090")
-- `grpc_client.timeout` - Timeout de solicitud (predeterminado: "30s")
-- `grpc_client.keep_alive.time` - Intervalo de ping keep-alive (predeterminado: "10s")
-- `grpc_client.keep_alive.timeout` - Timeout keep-alive (predeterminado: "1s")
-- `grpc_client.keep_alive.permit_without_stream` - Enviar pings sin streams (predeterminado: true)
+**Opciones de configuración** (por cliente; env `GRPC_CLIENTS_<NOMBRE>_<CAMPO>`):
+- `grpc_clients.<nombre>.address` - Dirección del par (obligatoria)
+- `grpc_clients.<nombre>.enabled` - Desactivar un cliente declarado con `false` (predeterminado: true)
+- `grpc_clients.<nombre>.timeout` - Deadline por defecto para llamadas unarias sin deadline (predeterminado: "30s"; "0s" = ninguno)
+- `grpc_clients.<nombre>.keep_alive.time` - Intervalo de ping keep-alive (predeterminado: "10s")
+- `grpc_clients.<nombre>.keep_alive.timeout` - Timeout keep-alive (predeterminado: "1s")
+- `grpc_clients.<nombre>.keep_alive.permit_without_stream` - Enviar pings sin streams (predeterminado: true)
+
+Los nombres usan minúsculas, dígitos y `_`, empiezan por una letra y no terminan en `_keep_alive` ni en `_tls`. Un campo desconocido detiene el arranque con un error, tanto en env (`GRPC_CLIENTS_*`) como en el archivo de configuración (`grpc_clients.<nombre>.*`). Las conexiones son sin TLS salvo que se active `tls.enabled` (ver TLS / mTLS).
+
+**Migración desde `grpc_client`:** el bloque único `grpc_client.*` sigue funcionando pero está obsoleto: si está habilitado se registra como el cliente `users` (salvo que exista `grpc_clients.users`). Sustituye `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` por `GRPC_CLIENTS_USERS_ADDRESS=x`. En código, `grpcclient.NewModule(cfg)` pasa a ser `grpcclient.NewModule(nombre, cfg)` e `grpcclient.IClient` ya no incluye métodos de ciclo de vida. El nombre del módulo, que también es la clave del health check, pasa de `grpc-client` a `grpc-client:users` (uno `grpc-client:<nombre>` por cliente). Detalles en el README en inglés.
+
+**TLS / mTLS:** el texto plano es el predeterminado. El servidor (`grpc.tls`), `grpc_client.tls` y cada
+`grpc_clients.<nombre>.tls` aceptan `enabled` (false), `cert_file`, `key_file`, `ca_file`,
+`require_client_cert` (solo servidor, true; requiere `ca_file`), `server_name` (solo clientes) y
+`reload_interval` ("30s"). Los certificados y el bundle de CA se recargan desde disco cuando cambian
+(rotación de cert-manager), sin reiniciar. TLS 1.2 como mínimo; una configuración inválida o una clave
+desconocida (en el archivo o en `GRPC_TLS_*` / `GRPC_CLIENT_TLS_*` / `GRPC_CLIENTS_*`) falla al arrancar.
+Con mTLS, las sondas de Kubernetes usan el puerto de salud en texto plano (`HEALTH_PORT`, `/health`, `/ready`). Variables: `GRPC_TLS_ENABLED`, `GRPC_TLS_CERT_FILE`, `GRPC_CLIENTS_<NOMBRE>_TLS_CA_FILE`, etc.
+Detalles en [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
 
 **Patrones de integración de manejadores:**
 
@@ -283,8 +297,7 @@ user, err := h.grpcClient.GetUserByEmail(ctx, email)
 # Requiere user-service externo ejecutándose en la dirección configurada
 export HTTP_ENABLED=true
 export HTTP_MOCK_AUTH=true
-export GRPC_CLIENT_ENABLED=true
-export GRPC_CLIENT_ADDRESS="user-service:9090"
+export GRPC_CLIENTS_USERS_ADDRESS="user-service:9090"
 
 make run
 
@@ -294,7 +307,7 @@ curl -H "Authorization: Bearer test-token" \
 ```
 
 **Manejo de errores:**
-- Devuelve **503 Service Unavailable** cuando grpcClient no está configurado
+- Devuelve **503 Service Unavailable** cuando el cliente `users` no está configurado
 - Mapea errores gRPC: `not found` → 404, `invalid input` → 400, `unavailable` → 503
 
 Para una guía detallada de desarrollo gRPC que incluye agregar nuevos servicios y definiciones proto, consulta [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md).

@@ -11,7 +11,7 @@ Template Steps (fill from requirements)
 - Verify: `docker-compose ps`, health endpoints/grpc health.
 
 Notes
-- Ensure GRPC_ENABLED/HTTP_ENABLED/DATABASE_ENABLED/GRPC_CLIENT_ENABLED are set per service (modules default to false).
+- Ensure GRPC_ENABLED/HTTP_ENABLED/DATABASE_ENABLED and GRPC_CLIENTS_<NAME>_ADDRESS are set per service (modules default to false).
 - Service discovery: service names and registration must match proto (case-sensitive).
 
 Verification

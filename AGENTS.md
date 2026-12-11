@@ -133,45 +133,45 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Add conversion helpers under `internal/grpc/` for model↔proto mappings.
 
 ### gRPC Client Module
-- Optional; enabled via `grpc_client.enabled=true` in config.
-- Config struct: `config.GRPCClientConfig` (`grpc_client.*` keys), defaults in `config/init.go`.
-- Hybrid architecture: pure gRPC client in `pkg/userservice/`, module wrapper in `internal/grpcclient/`.
-- Client library: `pkg/userservice/` provides gRPC client interface working with proto types only; no internal/ dependencies.
-- Module wrapper: `internal/grpcclient/` implements `module.Module` (Init/Start/Stop/HealthCheck) and `IClient` interface.
-- Conversions: `internal/grpcclient/conversions.go` converts proto ↔ `internal/models` domain types at module boundary.
-- Registration: infrastructure level (after database, before service); no dependency on service layer.
-- HTTP integration: HTTP module receives `grpcclient.IClient` interface; handlers use it to fetch from external services.
-- Service independence: service layer handles local business logic only; does NOT depend on grpcClient.
-- Health check: simple client initialization check; actual RPC calls use per-request timeouts.
-- Graceful shutdown: closes gRPC connection in `Stop()`.
-- Error handling: module maps gRPC errors (not found, unavailable) to domain errors; handlers return 503 when client is nil.
-- Keep-alive: configurable via `grpc_client.keep_alive.*` for connection health.
-- Interface-based: `IClient` interface enables easy mocking in tests; mock implementation in `internal/grpcclient/mock/`.
+- Named clients: one per peer service, configured under `grpc_clients.<name>.*` (env `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_WAITLIST_ADDRESS`). None by default; a declared client is enabled (set `enabled: false` to switch one off) and needs an `address`.
+- Per-client fields: `address`, `enabled` (default true), `timeout` (default `30s`, default deadline for unary calls without one), `keep_alive.{time,timeout,permit_without_stream}` (`10s`, `1s`, true).
+- Config struct: `config.GRPCClientConfig`; `Scheme.GRPCClients map[string]*GRPCClientConfig`. Defaults are set per name by `config.RegisterGRPCClients(os.Environ())` (called in `cmd/root` before `Unmarshal`), because viper cannot discover map keys from env on its own. Names match `^[a-z][a-z0-9_]*$` and must not end in `_keep_alive` or `_tls`; an unknown field is a startup error, in env (`GRPC_CLIENTS_*`) and in the config file (`grpc_clients.<name>.*`, including `tls.*`; `grpc.tls` and `grpc_client.tls` keys, in the file and in `GRPC_TLS_*` / `GRPC_CLIENT_TLS_*` env, are checked by `config.ValidateTLSKeys(os.Environ())`).
+- `Scheme.EnabledGRPCClients()` returns enabled clients and validates them; it maps the deprecated single `grpc_client.*` (when enabled) to the client `users` unless `grpc_clients.users` exists.
+- Module: `internal/grpcclient.Module` is one named connection; `Name()` is `grpc-client:<name>`, so each client has its own lifecycle and health check in the module manager and `/health`.
+- Concurrency: `Clients` is immutable after `NewClients` and safe for concurrent use; each `Module` guards its connection with a lock.
+- Lookup: `grpcclient.Clients` holds the modules (`App.GRPCClients()`); fetch a typed client with `grpcclient.Client(clients, "<name>", <pb>.New<Service>Client)`. Errors: `ErrClientNotConfigured` (unknown/disabled name), `ErrNotInitialized` (before Init / after Stop).
+- Registration: infrastructure level (after database, before service) in `registerGRPCClients()`; modules sorted by name; initialized before transports so wiring can fetch stubs.
+- Health check: fails only when the client is not initialized or shut down, never because the peer is unreachable (avoids cascading unhealthy status); calls then fail with `Unavailable`.
+- Graceful shutdown: `Stop()` closes the connection; idempotent.
+- Transport: plaintext by default; per-client TLS/mTLS via `grpc_clients.<name>.tls.*` (see gRPC TLS / mTLS below).
+- Example domain client: `grpcclient.UserClient` (on the `users` client) wraps `pkg/userservice` (proto types only, `NewFromConn`) and converts to `internal/models`; it implements `grpcclient.IClient` (domain methods only). HTTP module receives `grpcclient.IClient` (nil when `users` is not configured → 503).
+- Mock: `internal/grpcclient/mock.GRPCClient` implements `IClient`. Generated stubs are interfaces; fake them directly in handler tests.
+
+### gRPC TLS / mTLS
+- Shared `config.TLSConfig` (`enabled`, `cert_file`, `key_file`, `ca_file`, `require_client_cert` (server, default true), `server_name` (clients), `reload_interval` (default "30s")) under `grpc.tls`, `grpc_client.tls`, `grpc_clients.<name>.tls`; off (plaintext) by default. Named-client TLS keys are in `grpcClientDefaults` (strict, file and env); server keys in `grpcServerTLSDefaults` (`config/tls.go`, file keys checked strictly); `server_name` on a server and `require_client_cert` on a client fail Init.
+- `pkg/tlsreload`: transport-agnostic `Reloader` (re-reads cert/key/CA on handshake at most once per interval, content-compared, keeps previous material on errors); `ServerConfig(clientAuth, nextProtos...)` uses `GetConfigForClient`, `ClientConfig(serverName)` uses `GetClientCertificate`. TLS 1.2 minimum.
+- `internal/tlsconfig`: validates `config.TLSConfig` and builds reloaders (`NewServerReloader`, `NewClientReloader`, `ClientAuth`); validation errors fail Init.
+- gRPC server: `serverCredentials` in `internal/grpc/server.go`; clients: `transportCredentials` in `internal/grpcclient/credentials.go` (per-handshake TLS config), used by `dialOptions` in `internal/grpcclient/module.go` (the single place client credentials are set).
+- Tests generate certs with `pkg/tlsreload/tlstest` into `t.TempDir()`; no fixtures committed.
 
 ### gRPC Client Patterns
-- Location: hybrid - pure gRPC client in `pkg/<servicename>/`, module wrapper in `internal/grpcclient/`.
-- Separation: pkg works with proto types only; module handles proto ↔ domain conversions at boundary.
-- Interface: `IClient` interface in `internal/grpcclient/interface.go` for testability; Module implements it.
-- Mock: `internal/grpcclient/mock/` provides mock implementation for handler tests.
-- Conversions: live in `internal/grpcclient/conversions.go`; convert between proto and `internal/models`.
-- HTTP integration: inject `grpcclient.IClient` into HTTP module constructor; pass to handlers needing external data.
+- Prefer generated stubs from `grpcclient.Client(...)` for new peers; add a domain wrapper (like `UserClient` + conversions) only when transports should see domain types.
+- Keep client names in constants next to the wiring; fetch stubs once during wiring in `internal/application.go`, not per request.
+- Separation: pkg works with proto types only; conversions live in `internal/grpcclient/conversions.go`.
 - Handler patterns: handlers decide strategy (external only, local only, fallback, aggregate); currently external only with 503 if unavailable.
-- Service independence: service layer handles local logic; no external client dependencies.
-- Error mapping: module wraps gRPC errors with context; handlers check error strings and map to HTTP status.
-- Timeout: use per-request context timeouts from config; keep-alive for connection health.
-- Lifecycle: Init establishes connection, Stop closes; Start is no-op; HealthCheck verifies client initialized.
-- Testing: use `mock.GRPCClient` for handler tests; test conversions separately; module lifecycle tests verify Init/Start/Stop.
+- Service independence: the example service layer has no external client dependencies; inject a stub into a service when it needs one.
+- Error mapping: domain client wraps gRPC errors with context; handlers check errors and map to HTTP status.
+- Timeout: connection applies the client `timeout` to unary calls without a deadline; set a deadline on ctx for other values and for streams.
+- Testing: `mock.GRPCClient` or a fake stub for handler tests; lifecycle/lookup tests can dial a local `grpc.NewServer()` on `127.0.0.1:0`.
 
 ### Adding a New External Service Client
 1. Add the proto to the shared protocols repo and pull it (`make proto-update`), then `make generate-proto`.
-2. Create client library in `pkg/<servicename>/`: interface (proto types), implementation, unit tests.
-3. Create or extend module in `internal/grpcclient/`: add methods + conversions for new service.
-4. Add config if new service (or extend existing `GRPCClientConfig` with service-specific settings).
-5. Register module in `internal/application.go` at infrastructure level (after database, before service).
-6. Inject module into HTTP (or other transport) that needs external data access via `IClient` interface.
-7. Update handlers to use new external service methods; handle nil client gracefully (return 503).
-8. Add tests: mock for handler tests, conversion tests, module lifecycle tests.
-9. Document in README.md with configuration and usage examples.
+2. Configure the client: `GRPC_CLIENTS_<NAME>_ADDRESS=<host:port>` (or `grpc_clients.<name>.address`). No config code is needed.
+3. In `internal/application.go`, after the client modules are initialized, fetch the stub: `grpcclient.Client(app.grpcClients, "<name>", <pb>.New<Service>Client)`; decide whether a missing client is fatal or optional.
+4. Inject the stub (an interface) into the transport or service that needs it; handle a nil client gracefully (return 503).
+5. Optional: domain wrapper in `internal/grpcclient/` with conversions (see `users.go`), plus a mock.
+6. Add tests: fake stub or mock for handler tests, conversion tests.
+7. Document the client name and env vars in README.md.
 
 ### HTTP Module
 - Optional; enabled via `http.enabled=true` in config.
@@ -429,6 +429,7 @@ websocket:
 - Sync updates: `make template-fetch` then `make template-sync` (optionally with tag ref).
 - After sync: resolve conflicts if any, run `make test`/`make build`, commit separately (e.g., `chore: sync from template vX.Y.Z`).
 - Likely conflict files: README.md, AGENTS.md, config/scheme.go, config/init.go, internal/application.go, Makefile.
+- Syncing past the named gRPC clients change: replace `GRPC_CLIENT_*` env with `GRPC_CLIENTS_USERS_*` (old keys still work, deprecated); `grpcclient.NewModule` now takes a name; `grpcclient.IClient` lost its lifecycle methods; the module/health key `grpc-client` became `grpc-client:users` (one `grpc-client:<name>` per client).
 
 ## CI/CD
 - Workflows: `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
