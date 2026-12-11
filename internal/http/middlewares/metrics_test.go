@@ -74,3 +74,36 @@ http_request_errors_total{method="GET",route="/users/{id}"} 1
 		t.Errorf("expected 2 latency series (route template + unmatched), got %d", n)
 	}
 }
+
+// TestMetrics_CountsRecoveredPanicAs500 pins the chain order used in the HTTP module:
+// Metrics must wrap Recovery so a recovered panic is recorded as a 500.
+func TestMetrics_CountsRecoveredPanicAs500(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	hm, err := metrics.NewHTTPMetrics(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	panicking := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom") })
+	route := func(*http.Request) string { return "/panic" }
+	h := Metrics(hm, route)(Recovery()(panicking))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/panic", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("got %d, want %d", rec.Code, http.StatusInternalServerError)
+	}
+
+	want := `
+# HELP http_requests_total Total number of HTTP requests by method, route template and status code.
+# TYPE http_requests_total counter
+http_requests_total{code="500",method="GET",route="/panic"} 1
+# HELP http_request_errors_total Total number of HTTP requests answered with a 5xx status code.
+# TYPE http_request_errors_total counter
+http_request_errors_total{method="GET",route="/panic"} 1
+`
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(want),
+		"http_requests_total", "http_request_errors_total"); err != nil {
+		t.Fatal(err)
+	}
+}

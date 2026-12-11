@@ -32,8 +32,18 @@ import (
 	"microservice-template/pkg/logger"
 )
 
-// readHeaderTimeout bounds how long a scraper may take to send request headers.
-const readHeaderTimeout = 10 * time.Second
+const (
+	// readHeaderTimeout bounds how long a scraper may take to send request headers.
+	readHeaderTimeout = 10 * time.Second
+	// scrapeTimeout bounds how long gathering and encoding one scrape may take (503 after that).
+	scrapeTimeout = 10 * time.Second
+	// writeTimeout bounds the whole response write; it must exceed scrapeTimeout.
+	writeTimeout = scrapeTimeout + 5*time.Second
+	// idleTimeout closes keep-alive connections of scrapers that stopped sending requests.
+	idleTimeout = 60 * time.Second
+	// maxScrapesInFlight caps concurrent scrapes; extra ones get 503 instead of piling up goroutines.
+	maxScrapesInFlight = 10
+)
 
 // Module implements module.Module for the Prometheus metrics endpoint.
 type Module struct {
@@ -91,7 +101,11 @@ func (m *Module) Registerer() prometheus.Registerer {
 
 // Handler returns the HTTP handler exposing the registry.
 func (m *Module) Handler() http.Handler {
-	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{Registry: m.registry})
+	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{
+		Registry:            m.registry,
+		Timeout:             scrapeTimeout,
+		MaxRequestsInFlight: maxScrapesInFlight,
+	})
 }
 
 // HTTP returns the HTTP server instrumentation (nil when m is nil).
@@ -182,6 +196,8 @@ func (m *Module) Init(_ context.Context) error {
 		Addr:              net.JoinHostPort(m.config.Host, strconv.Itoa(m.config.Port)),
 		Handler:           mux,
 		ReadHeaderTimeout: readHeaderTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 
 	logger.Log().Infof("metrics endpoint configured on %s%s", m.server.Addr, m.config.Path)
