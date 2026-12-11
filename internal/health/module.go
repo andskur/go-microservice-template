@@ -8,7 +8,8 @@
 //
 // Endpoints:
 //
-//	GET /health  liveness:  200 while the process runs and shutdown has not begun.
+//	GET /health  liveness:  200 while the process runs, also during the
+//	             shutdown drain (until the listener closes).
 //	GET /ready   readiness: 200 only when every registered module's HealthCheck
 //	             passes; 503 as soon as shutdown begins.
 //
@@ -56,13 +57,21 @@ const (
 // Tight timeouts: probes are tiny requests from the kubelet, and a probe
 // that takes longer than its timeoutSeconds counts as a failure anyway.
 const (
-	checkTimeout      = 2 * time.Second // budget for all module checks of one /ready
+	// Budget for the module checks of one /ready. The checks run concurrently
+	// and a check still running at the deadline counts as failing, so /ready
+	// answers in about 1s even when a module hangs, well inside a 2s probe
+	// timeoutSeconds. A hanging readiness-exempt module does not fail /ready.
+	checkTimeout      = 1 * time.Second
 	readHeaderTimeout = 2 * time.Second
 	readTimeout       = 2 * time.Second
 	writeTimeout      = 5 * time.Second // > checkTimeout so a slow /ready still gets its 503 out
 	idleTimeout       = 30 * time.Second
 	maxHeaderBytes    = 8 << 10
 )
+
+// MaxShutdownDelay caps health.shutdown_delay, so a typo (e.g. 5m) cannot hold
+// the pod in the drain until the kubelet kills it.
+const MaxShutdownDelay = 30 * time.Second
 
 // Checker is the view of the module manager the health port needs.
 // *module.Manager satisfies it.
@@ -136,6 +145,9 @@ func (m *Module) Init(_ context.Context) error {
 	}
 	if d < 0 {
 		return fmt.Errorf("health shutdown_delay must not be negative")
+	}
+	if d > MaxShutdownDelay {
+		return fmt.Errorf("health shutdown_delay must be at most %s, got %s", MaxShutdownDelay, d)
 	}
 	m.shutdownDelay = d
 
@@ -240,12 +252,11 @@ func (m *Module) HealthCheck(_ context.Context) error {
 	return nil
 }
 
-// live answers the liveness probe.
+// live answers the liveness probe. It stays 200 during the shutdown drain:
+// failing liveness gains nothing there (/ready already reports the drain), and
+// a long drain could otherwise get the container killed mid-shutdown. The
+// probe stops answering when the listener closes, as the module stops last.
 func (m *Module) live(w http.ResponseWriter, _ *http.Request) {
-	if m.checker.Stopping() {
-		writeJSON(w, http.StatusServiceUnavailable, Response{Status: StatusStopping})
-		return
-	}
 	writeJSON(w, http.StatusOK, Response{Status: StatusOK})
 }
 

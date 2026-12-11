@@ -128,16 +128,71 @@ func TestProbes_FailingModuleFailsReadinessNotLiveness(t *testing.T) {
 	}
 }
 
-func TestProbes_StoppingFailsBoth(t *testing.T) {
+func TestProbes_StoppingFailsReadinessNotLiveness(t *testing.T) {
 	checker := &fakeChecker{results: map[string]error{"http": nil}}
 	h := newTestModule(t, nil, checker).Handler()
 	checker.stopping.Store(true)
 
-	for _, p := range []string{LivenessPath, ReadinessPath} {
-		code, body := probe(t, h, http.MethodGet, p)
-		if code != http.StatusServiceUnavailable || body.Status != StatusStopping {
-			t.Fatalf("%s while stopping: got %d %+v, want 503 stopping", p, code, body)
-		}
+	code, body := probe(t, h, http.MethodGet, ReadinessPath)
+	if code != http.StatusServiceUnavailable || body.Status != StatusStopping {
+		t.Fatalf("/ready while stopping: got %d %+v, want 503 stopping", code, body)
+	}
+	// Liveness stays 200 during the drain; it ends when the listener closes.
+	code, body = probe(t, h, http.MethodGet, LivenessPath)
+	if code != http.StatusOK || body.Status != StatusOK {
+		t.Fatalf("/health while stopping: got %d %+v, want 200 ok", code, body)
+	}
+}
+
+// hangingModule's HealthCheck blocks, ignoring ctx, until release is closed
+// (e.g. Redis behind dropped packets).
+type hangingModule struct {
+	release chan struct{}
+	stubModule
+}
+
+func (h *hangingModule) HealthCheck(context.Context) error {
+	<-h.release
+	return nil
+}
+
+func TestProbes_HangingExemptModuleDoesNotFailReadiness(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	mgr := module.NewManager()
+	mgr.Register(&hangingModule{stubModule: stubModule{name: "redis", exempt: true}, release: release})
+	mgr.Register(&stubModule{name: "http"})
+	h := newTestModule(t, nil, mgr).Handler()
+
+	start := time.Now()
+	code, body := probe(t, h, http.MethodGet, ReadinessPath)
+	elapsed := time.Since(start)
+
+	if code != http.StatusOK || body.Modules["redis"] != StatusFailingExempt || body.Modules["http"] != StatusOK {
+		t.Fatalf("/ready with a hanging exempt module: got %d %+v, want 200 with redis failing_exempt", code, body)
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Fatalf("/ready took %s; it must answer well inside a 2s probe timeout", elapsed)
+	}
+}
+
+func TestProbes_HangingModuleFailsReadinessInTime(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	mgr := module.NewManager()
+	mgr.Register(&hangingModule{stubModule: stubModule{name: "repository"}, release: release})
+	mgr.Register(&stubModule{name: "http"})
+	h := newTestModule(t, nil, mgr).Handler()
+
+	start := time.Now()
+	code, body := probe(t, h, http.MethodGet, ReadinessPath)
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("/ready took %s; it must answer well inside a 2s probe timeout", elapsed)
+	}
+	if code != http.StatusServiceUnavailable || body.Modules["repository"] != StatusFailing || body.Modules["http"] != StatusOK {
+		t.Fatalf("/ready with a hanging module: got %d %+v, want 503 with only repository failing", code, body)
 	}
 }
 
@@ -204,6 +259,7 @@ func TestInit_Validation(t *testing.T) {
 		"bad port":       {Host: "127.0.0.1", Port: 70000},
 		"bad delay":      {Host: "127.0.0.1", ShutdownDelay: "soon"},
 		"negative delay": {Host: "127.0.0.1", ShutdownDelay: "-1s"},
+		"delay too long": {Host: "127.0.0.1", ShutdownDelay: "31s"},
 	}
 	for name, cfg := range cases {
 		t.Run(name, func(t *testing.T) {
