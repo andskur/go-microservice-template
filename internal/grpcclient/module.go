@@ -133,18 +133,17 @@ func dialOptions(cfg *config.GRPCClientConfig) ([]grpc.DialOption, error) {
 	return opts, nil
 }
 
-// timeoutInterceptor gives unary calls without a deadline the client's default
-// timeout. Calls whose context already has a deadline keep it. Streams are not
-// limited (they are often long-lived); set a deadline on their context.
+// timeoutInterceptor caps every unary call at the client's timeout. A caller
+// deadline that is earlier is kept (context.WithTimeout never extends one), so
+// the timeout is a per-call upper limit, also for calls made from inside a
+// handler that inherited a longer inbound deadline. Streams are not limited
+// (they are often long-lived); set a deadline on their context.
 func timeoutInterceptor(timeout time.Duration) grpc.UnaryClientInterceptor {
 	return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn,
 		invoker grpc.UnaryInvoker, opts ...grpc.CallOption,
 	) error {
-		if _, ok := ctx.Deadline(); !ok {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, timeout)
-			defer cancel()
-		}
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
 		return invoker(ctx, method, req, reply, cc, opts...)
 	}
 }
@@ -161,14 +160,10 @@ func (m *Module) Start(ctx context.Context) error {
 	return nil
 }
 
-// Stop closes the connection. It is idempotent.
+// Stop closes the connection. It is idempotent. The connection is closed even
+// when ctx is already done (conn.Close does not block), so a late shutdown
+// does not leak it; the ctx error is returned afterwards.
 func (m *Module) Stop(ctx context.Context) error {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-
 	logger.Log().Infof("stopping %s module", m.Name())
 
 	m.mu.Lock()
@@ -183,6 +178,9 @@ func (m *Module) Stop(ctx context.Context) error {
 	}
 
 	logger.Log().Infof("%s module stopped", m.Name())
+	if ctx != nil {
+		return ctx.Err()
+	}
 	return nil
 }
 

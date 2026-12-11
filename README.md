@@ -264,7 +264,7 @@ grpc_clients:
 **Configuration options** (per client; env `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_ORACLE_KEEP_ALIVE_TIME`):
 - `grpc_clients.<name>.address` - Peer address (required)
 - `grpc_clients.<name>.enabled` - Switch a declared client off with `false` (default: true)
-- `grpc_clients.<name>.timeout` - Default deadline for unary calls whose context has none (default: "30s"; "0s" = none)
+- `grpc_clients.<name>.timeout` - Upper limit for each unary call; an earlier caller deadline is kept (default: "30s"; "0s" = none)
 - `grpc_clients.<name>.keep_alive.time` - Keep-alive ping interval (default: "10s")
 - `grpc_clients.<name>.keep_alive.timeout` - Keep-alive timeout (default: "1s")
 - `grpc_clients.<name>.keep_alive.permit_without_stream` - Send pings without streams (default: true)

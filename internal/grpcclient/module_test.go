@@ -177,15 +177,41 @@ func TestTimeoutInterceptor(t *testing.T) {
 		t.Fatalf("expected a ~1m deadline, got %v (set: %v)", gotDeadline, hasDeadline)
 	}
 
-	// Existing deadline: kept as is.
-	want := time.Now().Add(2 * time.Hour)
-	ctx, cancel := context.WithDeadline(context.Background(), want)
+	// Later caller deadline (e.g. a longer inbound deadline): capped at the timeout.
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(2*time.Hour))
 	defer cancel()
 	if err := interceptor(ctx, "/m", nil, nil, nil, invoker); err != nil {
 		t.Fatalf("interceptor: %v", err)
 	}
+	if !hasDeadline || time.Until(gotDeadline) > time.Minute || time.Until(gotDeadline) < 50*time.Second {
+		t.Fatalf("expected a later caller deadline to be capped at ~1m, got %v", gotDeadline)
+	}
+
+	// Earlier caller deadline: kept as is.
+	want := time.Now().Add(5 * time.Second)
+	ctx2, cancel2 := context.WithDeadline(context.Background(), want)
+	defer cancel2()
+	if err := interceptor(ctx2, "/m", nil, nil, nil, invoker); err != nil {
+		t.Fatalf("interceptor: %v", err)
+	}
 	if !gotDeadline.Equal(want) {
-		t.Fatalf("expected caller deadline %v to be kept, got %v", want, gotDeadline)
+		t.Fatalf("expected earlier caller deadline %v to be kept, got %v", want, gotDeadline)
+	}
+}
+
+func TestModule_StopClosesConnAfterContextDone(t *testing.T) {
+	mod := NewModule("peer", testConfig("127.0.0.1:1"))
+	if err := mod.Init(context.Background()); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := mod.Stop(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Stop with a done context: expected context.Canceled, got %v", err)
+	}
+	if _, err := mod.Conn(); !errors.Is(err, ErrNotInitialized) {
+		t.Fatalf("expected the connection to be closed and cleared after Stop with a done context, got %v", err)
 	}
 }
 

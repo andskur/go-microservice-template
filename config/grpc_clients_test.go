@@ -233,6 +233,16 @@ func TestRegisterGRPCClients_Errors(t *testing.T) {
 			want: "unknown gRPC client setting",
 		},
 		{
+			name: "file client as an empty map",
+			yaml: "grpc_clients:\n  oracle: {}\n",
+			want: `grpc client "oracle": address is required`,
+		},
+		{
+			name: "file client with no value",
+			yaml: "grpc_clients:\n  oracle:\n",
+			want: `grpc client "oracle": address is required`,
+		},
+		{
 			name: "file name ending in _keep_alive",
 			yaml: "grpc_clients:\n  peer_keep_alive:\n    address: x:1\n",
 			want: "must not end in",
@@ -241,7 +251,10 @@ func TestRegisterGRPCClients_Errors(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := loadScheme(t, tt.yaml, tt.environ)
+			cfg, err := loadScheme(t, tt.yaml, tt.environ)
+			if err == nil {
+				_, err = cfg.EnabledGRPCClients()
+			}
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("expected error containing %q, got %v", tt.want, err)
 			}

@@ -133,11 +133,25 @@ func checkGRPCClientFileKeys(names map[string]struct{}) error {
 			continue
 		}
 		name, field, _ := strings.Cut(rest, ".")
+		if field == "" && viper.Get(key) == nil {
+			// `grpc_clients: {<name>: }` declares a client with no settings;
+			// keep it so it fails on the address check, not as a typo.
+			names[name] = struct{}{}
+			continue
+		}
 		if _, known := grpcClientDefaults[field]; !known {
 			return fmt.Errorf("config %s: unknown gRPC client setting (fields: %s)",
 				key, strings.Join(grpcClientFields(), ", "))
 		}
 		names[name] = struct{}{}
+	}
+
+	// A client given as an empty map (`<name>: {}`) has no keys in
+	// viper.AllKeys(), so collect the declared names from the map as well.
+	for name, value := range viper.GetStringMap(GRPCClientsKey) {
+		if m, ok := value.(map[string]any); ok && len(m) == 0 {
+			names[name] = struct{}{}
+		}
 	}
 	return nil
 }

@@ -1117,7 +1117,7 @@ if err != nil {
 // waitlist is a waitlistv1.WaitlistServiceClient: pass it to the HTTP module, a service, ...
 ```
 
-Keep client names in constants next to the wiring (e.g. `const waitlistClient = "waitlist"`) so a typo is one place. The connection gives every unary call without a deadline the client's `timeout`; streams are not limited.
+Keep client names in constants next to the wiring (e.g. `const waitlistClient = "waitlist"`) so a typo is one place. The connection caps every unary call at the client's `timeout` (an earlier deadline on ctx is kept); streams are not limited.
 
 **Step 4 (optional): Domain client with conversions**
 
@@ -1379,7 +1379,7 @@ default:
 5. **Service independence**: Service has no external dependencies
 6. **Graceful degradation**: Return 503 when external service unavailable
 7. **Error context**: Wrap errors with operation context
-8. **Timeout management**: per-client default deadline for unary calls + keep-alive; set your own deadline on ctx when a call needs a different one
+8. **Timeout management**: per-client upper limit for unary calls + keep-alive; set an earlier deadline on ctx when a call needs a shorter one
 9. **Health**: a client is unhealthy only when not initialized or shut down, not while the peer is unreachable (one peer down must not take this service out of rotation)
 10. **Testing**: Mock interfaces at each layer; lifecycle and lookup tests can dial a local `grpc.NewServer()` on `127.0.0.1:0`
 
