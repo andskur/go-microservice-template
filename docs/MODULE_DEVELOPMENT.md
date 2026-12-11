@@ -556,7 +556,7 @@ The health module (`internal/health`, `health.enabled` / `HEALTH_ENABLED`) serve
 
 | Probe | Path | 200 when | 503 when |
 |-------|------|----------|----------|
-| liveness | `/health` | the process runs | shutdown has begun |
+| liveness | `/health` | the process runs, including the shutdown drain | never (stops answering when the listener closes) |
 | readiness | `/ready` | every registered module's `HealthCheck` passes | any module fails, or shutdown has begun |
 
 `/ready` returns each module's status as JSON (`ok`, `failing`, `failing_exempt`) and never the error text; errors are logged at warn level.
@@ -590,7 +590,7 @@ In a module, `Manager.Stopping()` reports whether shutdown has begun.
 
 ```yaml
 spec:
-  terminationGracePeriodSeconds: 40   # > shutdown_delay + module stop time (stop is capped at 30s)
+  terminationGracePeriodSeconds: 40   # > shutdown_delay + 30s (modules get their own 30s to stop after the delay)
   containers:
     - name: app
       env:
@@ -606,16 +606,16 @@ spec:
       livenessProbe:
         httpGet: { path: /health, port: health }
         periodSeconds: 10
-        timeoutSeconds: 3
+        timeoutSeconds: 2
         failureThreshold: 3
       readinessProbe:
         httpGet: { path: /ready, port: health }
         periodSeconds: 5
-        timeoutSeconds: 3
+        timeoutSeconds: 2
         failureThreshold: 2
 ```
 
-- Use `timeoutSeconds` of 3 or more: the server allows 2s for the module checks.
+- A `timeoutSeconds` of 2 is enough: module checks run concurrently with a 1s budget, and a check that hangs counts as failing (an exempt one still doesn't fail `/ready`).
 - Keep `HEALTH_SHUTDOWN_DELAY` at least one readiness `periodSeconds`, so the kubelet sees the 503.
 - The WebSocket module defaults to 8082, so it doesn't clash with the health port.
 

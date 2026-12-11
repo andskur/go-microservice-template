@@ -376,7 +376,7 @@ curl -i http://localhost:8081/ready    # readiness
 
 | Endpoint | 200 when | 503 when |
 |----------|----------|----------|
-| `GET /health` (liveness) | the process runs | shutdown has begun |
+| `GET /health` (liveness) | the process runs, including the shutdown drain | never (it stops answering when the listener closes, last in shutdown) |
 | `GET /ready` (readiness) | every module's `HealthCheck` passes | a module fails, or shutdown has begun |
 
 Bodies are small JSON with no error details (those go to the log):
@@ -392,10 +392,10 @@ The health module is registered first, so it **starts first and stops last**. On
 - `health.enabled` / `HEALTH_ENABLED` - Enable the health port (default: false)
 - `health.host` / `HEALTH_HOST` - Bind address (default: 0.0.0.0; the kubelet probes the pod IP)
 - `health.port` / `HEALTH_PORT` - Port (default: 8081)
-- `health.shutdown_delay` / `HEALTH_SHUTDOWN_DELAY` - Time `/ready` reports 503 before modules stop (default: 0s; e.g. `5s`). Keep it under the pod's `terminationGracePeriodSeconds` minus the time modules need to stop (the whole stop is capped at 30s).
+- `health.shutdown_delay` / `HEALTH_SHUTDOWN_DELAY` - Time `/ready` reports 503 before modules stop (default: 0s; e.g. `5s`; at most 30s). The modules then get their own 30s to stop, so set the pod's `terminationGracePeriodSeconds` above `shutdown_delay` + 30s.
 - `health.readiness_exempt` / `HEALTH_READINESS_EXEMPT` - Module names whose failure doesn't fail `/ready` (default: none; env as a comma list: `redis,nats`)
 
-Server timeouts are tight (2s to read a request, 5s to write, 2s budget for all module checks), so set the probe `timeoutSeconds` to 3 or more.
+Server timeouts are tight: 2s to read a request, 5s to write, and 1s for the module checks, which run concurrently. A check still running after 1s counts as failing (and an exempt one still doesn't fail `/ready`), so `/ready` answers in about 1s even when a module hangs. A probe `timeoutSeconds` of 2 is enough.
 
 > The WebSocket module defaults to port 8082, so it doesn't clash with the health port.
 
@@ -407,12 +407,12 @@ ports:
 livenessProbe:
   httpGet: { path: /health, port: health }
   periodSeconds: 10
-  timeoutSeconds: 3
+  timeoutSeconds: 2
   failureThreshold: 3
 readinessProbe:
   httpGet: { path: /ready, port: health }
   periodSeconds: 5
-  timeoutSeconds: 3
+  timeoutSeconds: 2
   failureThreshold: 2
 ```
 

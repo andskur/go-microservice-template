@@ -334,7 +334,7 @@ websocket:
 
 ### Health Port (Kubernetes probes)
 - Module: `internal/health/`; own plaintext `http.Server`, separate from the HTTP API module (which may use mTLS). Off by default: `health.enabled` / `HEALTH_ENABLED`, `health.port` / `HEALTH_PORT` (8081), `health.host`, `health.shutdown_delay`, `health.readiness_exempt`.
-- `GET /health` (liveness): 200 unless shutdown has begun. `GET /ready` (readiness): 200 only when every registered module's `HealthCheck` passes; 503 once `module.Manager.BeginShutdown()` runs (App.Stop calls it before stopping anything).
+- `GET /health` (liveness): 200 while the process runs, also during the shutdown drain (it stops answering when the listener closes). Checks for `/ready` run concurrently with a 1s budget (`module.Manager.HealthCheckAll` returns by the ctx deadline even if a check hangs). `health.shutdown_delay` is at most 30s; StopAll gets its own 30s after it. `GET /ready` (readiness): 200 only when every registered module's `HealthCheck` passes; 503 once `module.Manager.BeginShutdown()` runs (App.Stop calls it before stopping anything).
 - Registered first in `registerModules()` so it starts first and stops last. Don't register modules before it.
 - Readiness = the pod's own state. Never make a module's `HealthCheck` depend on a peer service (gRPC clients report healthy unless shut down). For a dependency whose outage the pod tolerates (fail-open cache), implement `ReadinessExempter` (`ReadinessExempt() bool`) or list the module in `health.readiness_exempt`.
 - JSON bodies hold per-module status only; never put error text or secrets in them.

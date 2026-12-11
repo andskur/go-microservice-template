@@ -370,7 +370,7 @@ curl -i http://localhost:8081/ready    # readiness
 
 | Endpoint | 200 cuando | 503 cuando |
 |----------|------------|------------|
-| `GET /health` (liveness) | el proceso está en marcha | empezó el apagado |
+| `GET /health` (liveness) | el proceso está en marcha, también durante el drenaje del apagado | nunca (deja de responder cuando se cierra el listener, lo último del apagado) |
 | `GET /ready` (readiness) | el `HealthCheck` de cada módulo pasa | un módulo falla, o empezó el apagado |
 
 El cuerpo es un JSON pequeño con el estado de cada módulo y sin detalles de errores (esos van al log).
@@ -383,10 +383,10 @@ El módulo de salud se registra primero: **arranca el primero y se detiene el ú
 - `health.enabled` / `HEALTH_ENABLED` - Habilitar el puerto de salud (predeterminado: false)
 - `health.host` / `HEALTH_HOST` - Dirección de escucha (predeterminado: 0.0.0.0)
 - `health.port` / `HEALTH_PORT` - Puerto (predeterminado: 8081)
-- `health.shutdown_delay` / `HEALTH_SHUTDOWN_DELAY` - Tiempo que `/ready` devuelve 503 antes de detener los módulos (predeterminado: 0s; p. ej. `5s`)
+- `health.shutdown_delay` / `HEALTH_SHUTDOWN_DELAY` - Tiempo que `/ready` devuelve 503 antes de detener los módulos (predeterminado: 0s; p. ej. `5s`; máximo 30s). Después los módulos tienen sus propios 30s para detenerse, así que `terminationGracePeriodSeconds` debe superar `shutdown_delay` + 30s.
 - `health.readiness_exempt` / `HEALTH_READINESS_EXEMPT` - Módulos cuya caída no falla `/ready` (predeterminado: ninguno; en env como lista con comas: `redis,nats`)
 
-Los timeouts del servidor son cortos (2s para leer, 5s para escribir, 2s para todos los chequeos), así que usa `timeoutSeconds` de 3 o más en las sondas.
+Los timeouts del servidor son cortos: 2s para leer, 5s para escribir y 1s para los chequeos de módulos, que se ejecutan en paralelo. Un chequeo que sigue en marcha tras 1s cuenta como fallido (y uno exento sigue sin fallar `/ready`), así que `/ready` responde en ~1s aunque un módulo se cuelgue. Un `timeoutSeconds` de 2 basta.
 
 > El módulo WebSocket usa el puerto 8082 por defecto, así que no choca con el puerto de salud.
 
