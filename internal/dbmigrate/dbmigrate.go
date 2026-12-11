@@ -29,17 +29,37 @@ type Migrator struct {
 // New opens the database from the repository config (host, credentials and
 // ssl_mode TLS are handled exactly as in the repository module) and loads the
 // embedded migrations. database.enabled is not checked: running the migrate
-// command is the opt-in. Close the Migrator when done.
+// command is the opt-in. Socket reads and writes use database.migrate_timeout
+// instead of read_timeout/write_timeout (see migrationConfig). Close the
+// Migrator when done.
 func New(cfg *config.DatabaseConfig) (*Migrator, error) {
+	return newFromConfig(cfg, migrations.FS)
+}
+
+func newFromConfig(cfg *config.DatabaseConfig, source fs.FS) (*Migrator, error) {
 	if cfg == nil {
 		return nil, errors.New("database config is missing")
 	}
-	db, err := repository.OpenSQLDB(cfg)
+	db, err := repository.OpenSQLDB(migrationConfig(cfg))
 	if err != nil {
 		return nil, err
 	}
 
-	return NewWithDB(db, migrations.FS)
+	return NewWithDB(db, source)
+}
+
+// migrationConfig returns a copy of cfg whose read and write timeouts are
+// database.migrate_timeout. The service's read_timeout (10s by default) bounds
+// each socket read, so a migration statement running longer than that (an
+// index build, a backfill) would fail with an i/o timeout and leave the
+// database dirty. An empty migrate_timeout keeps the service timeouts.
+func migrationConfig(cfg *config.DatabaseConfig) *config.DatabaseConfig {
+	out := *cfg
+	if cfg.MigrateTimeout != "" {
+		out.ReadTimeout = cfg.MigrateTimeout
+		out.WriteTimeout = cfg.MigrateTimeout
+	}
+	return &out
 }
 
 // NewWithDB uses an open database handle and a migration source FS (the root

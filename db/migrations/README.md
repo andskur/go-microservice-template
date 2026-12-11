@@ -23,6 +23,14 @@ This directory contains SQL migration files managed by [golang-migrate](https://
 <binary> migrate force V     # set the version after fixing a dirty state
 ```
 
+`migrate` without a subcommand, or with an unknown one, exits non-zero. To force
+version -1 (no migrations applied), pass it after `--`: `migrate force -- -1`.
+
+Socket reads and writes during `migrate` use `database.migrate_timeout`
+(`DATABASE_MIGRATE_TIMEOUT`, default `15m`), not the service's `read_timeout` (10s), so an
+index build or backfill is not cut off and left dirty. Keep it below the deploy Job's
+`activeDeadlineSeconds`; a SIGTERM stops after the current migration.
+
 New files are picked up on the next build; no other registration is needed.
 
 A service without a database (e.g. an API gateway) deletes this directory together with

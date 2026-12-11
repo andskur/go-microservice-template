@@ -8,8 +8,10 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/gofrs/uuid"
@@ -89,6 +91,12 @@ func TestNew_InvalidConfig(t *testing.T) {
 // test. The test login needs the CREATEDB privilege, as the compose "dev" user has.
 func newScratchDB(t *testing.T) *sql.DB {
 	t.Helper()
+	return sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(newScratchDSN(t))))
+}
+
+// newScratchDSN is newScratchDB, returning the scratch database's URL.
+func newScratchDSN(t *testing.T) string {
+	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping migration integration test")
@@ -112,7 +120,7 @@ func newScratchDB(t *testing.T) *sql.DB {
 		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
 	}
 	u.Path = "/" + name
-	return sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(u.String())))
+	return u.String()
 }
 
 func TestIntegration_EmbeddedMigrations_UpDownVersion(t *testing.T) {
@@ -210,4 +218,65 @@ func countVersions(t *testing.T) int {
 		t.Fatal(err)
 	}
 	return len(ups)
+}
+
+func TestMigrationConfig(t *testing.T) {
+	cfg := &config.DatabaseConfig{ReadTimeout: "10s", WriteTimeout: "5s", MigrateTimeout: "15m", Host: "db"}
+	got := migrationConfig(cfg)
+	if got.ReadTimeout != "15m" || got.WriteTimeout != "15m" || got.Host != "db" {
+		t.Fatalf("migrationConfig = %+v, want read/write 15m and the rest unchanged", got)
+	}
+	if cfg.ReadTimeout != "10s" || cfg.WriteTimeout != "5s" {
+		t.Fatalf("migrationConfig changed the service config: %+v", cfg)
+	}
+
+	cfg.MigrateTimeout = ""
+	if got := migrationConfig(cfg); got.ReadTimeout != "10s" || got.WriteTimeout != "5s" {
+		t.Fatalf("empty migrate_timeout must keep the service timeouts, got %+v", got)
+	}
+}
+
+// A migration that runs longer than the service read_timeout must still apply:
+// migrate uses database.migrate_timeout for socket reads.
+func TestIntegration_SlowMigrationOutlivesReadTimeout(t *testing.T) {
+	u, err := url.Parse(newScratchDSN(t))
+	if err != nil {
+		t.Fatalf("parse scratch DSN: %v", err)
+	}
+	port, _ := strconv.Atoi(u.Port())
+	if port == 0 {
+		port = 5432
+	}
+	password, _ := u.User.Password()
+	cfg := &config.DatabaseConfig{
+		Host:           u.Hostname(),
+		Port:           port,
+		User:           u.User.Username(),
+		Password:       password,
+		Name:           strings.TrimPrefix(u.Path, "/"),
+		SSLMode:        u.Query().Get("sslmode"),
+		ReadTimeout:    "1s",
+		WriteTimeout:   "1s",
+		MigrateTimeout: "30s",
+		MaxOpenConns:   2,
+		MaxIdleConns:   1,
+	}
+	source := fstest.MapFS{
+		"1_slow.up.sql":   {Data: []byte("SELECT pg_sleep(3);")},
+		"1_slow.down.sql": {Data: []byte("SELECT 1;")},
+	}
+
+	m, err := newFromConfig(cfg, source)
+	if err != nil {
+		t.Fatalf("newFromConfig: %v", err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+
+	if err := m.Up(); err != nil {
+		t.Fatalf("Up with a 3s migration and a 1s read_timeout: %v", err)
+	}
+	v, dirty, ok, err := m.Version()
+	if err != nil || !ok || dirty || v != 1 {
+		t.Fatalf("version = %d (ok=%v dirty=%v err=%v), want 1 clean", v, ok, dirty, err)
+	}
 }

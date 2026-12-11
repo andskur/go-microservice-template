@@ -134,8 +134,9 @@ The repository module requires PostgreSQL when enabled. It uses [Bun](https://bu
 | `database.dial_timeout` | `DATABASE_DIAL_TIMEOUT` | `5s` | TCP connect timeout (pgdriver) |
 | `database.read_timeout` | `DATABASE_READ_TIMEOUT` | `10s` | per socket read; bounds each query until `IRepository` takes a `context.Context` (#54) |
 | `database.write_timeout` | `DATABASE_WRITE_TIMEOUT` | `5s` | per socket write |
+| `database.migrate_timeout` | `DATABASE_MIGRATE_TIMEOUT` | `15m` | replaces `read_timeout`/`write_timeout` in the `migrate` subcommand, so a slow migration is not cut off; keep it below the deploy Job deadline |
 
-The `migrate` subcommand uses the same keys. Repository logs and errors carry the user UUID only, never the email.
+The `migrate` subcommand uses the same keys, except that `migrate_timeout` replaces the read and write timeouts. Repository logs and errors carry the user UUID only, never the email.
 
 **Quick start with Docker:**
 ```bash

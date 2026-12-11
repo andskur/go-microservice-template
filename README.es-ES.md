@@ -177,7 +177,8 @@ excepción de la plantilla. Un servicio real con datos usa expand/contract (colu
 la antigua).
 
 Claves nuevas: `database.ssl_root_cert` (`DATABASE_SSL_ROOT_CERT`, bundle CA en PEM para `verify-ca`/`verify-full`,
-p. ej. RDS), `database.dial_timeout` (`5s`), `database.read_timeout` (`10s`), `database.write_timeout` (`5s`).
+p. ej. RDS), `database.dial_timeout` (`5s`), `database.read_timeout` (`10s`), `database.write_timeout` (`5s`),
+`database.migrate_timeout` (`15m`; sustituye a `read_timeout`/`write_timeout` en el subcomando `migrate`).
 Los logs del repositorio solo llevan el UUID del usuario, nunca el email. En CI, los tests de integración se
 ejecutan contra un servicio Postgres (migraciones up, `down -all`, up).
 

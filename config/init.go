@@ -28,6 +28,10 @@ func setDefaults() {
 	viper.SetDefault("database.dial_timeout", "5s")
 	viper.SetDefault("database.read_timeout", "10s")
 	viper.SetDefault("database.write_timeout", "5s")
+	// migrate replaces read/write_timeout with this, so a slow migration (index
+	// build, backfill) is not cut off at 10s and left dirty. Keep it below the
+	// deploy Job's activeDeadlineSeconds.
+	viper.SetDefault("database.migrate_timeout", "15m")
 	viper.SetDefault("database.max_open_conns", 25)
 	viper.SetDefault("database.max_idle_conns", 5)
 	viper.SetDefault("database.conn_max_lifetime", 300)
