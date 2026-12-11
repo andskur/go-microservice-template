@@ -635,7 +635,7 @@ internal/
 ├── models/                # Domain models (ORM tags + hooks)
 │   └── user.go
 └── repository/            # Database module (registered when database.enabled=true)
-    ├── module.go          # Implements module.Module; owns *pg.DB; SELECT 1 health check
+    ├── module.go          # Implements module.Module; owns *bun.DB; SELECT 1 health check
     ├── interface.go       # IRepository
     ├── postgres.go        # PostgreSQL implementation
     └── user_getter.go     # UserGetter enum (lookup by UUID/email)

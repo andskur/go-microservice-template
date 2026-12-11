@@ -72,7 +72,7 @@ go-microservice-template/
 ├── buf.gen.yaml                # Generación para ./protocols (override del prefijo go_package)
 ├── .github/workflows/          # Pipelines CI/CD
 ├── Dockerfile                  # Construcción de contenedor multi-etapa
-├── docker-compose.yml          # Stack local (Postgres, migraciones, app)
+├── docker-compose.yml          # Stack local (Postgres, migraciones, Redis, NATS, app)
 ├── Makefile                    # Objetivos build/run/lint/test/proto/swagger
 ├── README.md, AGENTS.md        # Documentación y pautas
 └── go.mod, go.sum              # Dependencias

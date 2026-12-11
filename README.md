@@ -70,7 +70,7 @@ go-microservice-template/
 ├── buf.gen.yaml                # Codegen for ./protocols (go_package prefix override)
 ├── .github/workflows/          # CI/CD pipelines
 ├── Dockerfile                  # Multi-stage container build
-├── docker-compose.yml          # Local stack (Postgres, migrations, app)
+├── docker-compose.yml          # Local stack (Postgres, migrations, Redis, NATS, app)
 ├── Makefile                    # Build/run/lint/test/proto/swagger targets
 ├── README.md, AGENTS.md        # Docs and guidelines
 └── go.mod, go.sum              # Dependencies
@@ -486,7 +486,7 @@ service (`service.WithRedis`) and HTTP (`http.WithRedis`) modules; it is `nil` w
 must check for `nil`.
 
 ```bash
-make compose-up            # starts postgres + redis (redis:8.8.6-alpine on localhost:6379)
+make compose-up            # local stack, incl. redis (redis:8.8.6-alpine on localhost:6379)
 export REDIS_ENABLED=true
 make run
 ```

@@ -126,7 +126,7 @@ http:
 
   rate_limit:
     enabled: true
-    requests_per_sec: 100.0   # per client IP
+    requests_per_sec: 100.0   # default bucket, per key (IP/session/user)
     burst: 20
     idle_ttl: "5m"            # evict limiters of idle clients
     client_ip_header: ""      # off by default; e.g. "Ali-Cdn-Real-Ip", read only from trusted_proxies
@@ -603,7 +603,7 @@ Answers preflight `OPTIONS` requests with `204 No Content`.
 
 ### Rate Limit Middleware
 
-Token bucket rate limiter per client IP (health endpoints exempt):
+Rate limiter keyed on client IP, optional session id and authenticated user (health endpoints exempt):
 
 ```yaml
 http:
@@ -613,8 +613,9 @@ http:
     burst: 20                 # Allow burst of 20
 ```
 
-Returns `429 Too Many Requests` (`{"code":429,"message":"rate limit exceeded"}`) with `Retry-After` (whole seconds, rounded up) when the limit is exceeded. Limited
-responses also carry `X-RateLimit-Limit` (the burst) and `X-RateLimit-Remaining`.
+Returns `429 Too Many Requests` (from the middleware: `{"code":429,"message":"rate limit exceeded"}`) with
+`Retry-After` (whole seconds, rounded up) when the limit is exceeded. Limited responses also carry `X-RateLimit-Limit`
+(the burst) and `X-RateLimit-Remaining`.
 
 **Backends.** `memory` (default) keeps a token bucket per key in each replica. `redis` uses the Redis module's
 client and a GCRA Lua script (one atomic call per key check, keys expire on their own, prefixed with
