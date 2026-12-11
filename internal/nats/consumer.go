@@ -116,8 +116,8 @@ func (m *Module) messageHandler(sub subscription, cfg jetstream.ConsumerConfig) 
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
 		}
-		if ackErr := m.settle(msg, cfg, err); ackErr != nil {
-			logger.Log().Errorf("nats consumer %s: settle message on %s: %v",
+		if ackErr := m.settle(ctx, msg, cfg, err); ackErr != nil {
+			logger.FromContext(ctx).Errorf("nats consumer %s: settle message on %s: %v",
 				consumerKey(sub.stream, sub.durable), msg.Subject(), ackErr)
 		}
 	}
@@ -130,7 +130,7 @@ func (m *Module) messageHandler(sub subscription, cfg jetstream.ConsumerConfig) 
 func (m *Module) safeHandle(ctx context.Context, handler Handler, msg jetstream.Msg) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			logger.Log().Errorf("nats: handler panic (%T) on %s\n%s", r, msg.Subject(), debug.Stack())
+			logger.FromContext(ctx).Errorf("nats: handler panic (%T) on %s\n%s", r, msg.Subject(), debug.Stack())
 			err = Permanent(errors.New("handler panic"))
 		}
 	}()
@@ -138,7 +138,7 @@ func (m *Module) safeHandle(ctx context.Context, handler Handler, msg jetstream.
 }
 
 // settle acknowledges msg according to the handler result.
-func (m *Module) settle(msg jetstream.Msg, cfg jetstream.ConsumerConfig, handlerErr error) error {
+func (m *Module) settle(ctx context.Context, msg jetstream.Msg, cfg jetstream.ConsumerConfig, handlerErr error) error {
 	if handlerErr == nil {
 		return msg.Ack()
 	}
@@ -149,17 +149,17 @@ func (m *Module) settle(msg jetstream.Msg, cfg jetstream.ConsumerConfig, handler
 	}
 
 	if IsPermanent(handlerErr) {
-		logger.Log().Errorf("nats: terminating message on %s: %v", msg.Subject(), handlerErr)
+		logger.FromContext(ctx).Errorf("nats: terminating message on %s: %v", msg.Subject(), handlerErr)
 		return msg.TermWithReason(handlerErr.Error())
 	}
 	if cfg.MaxDeliver > 0 && delivered >= uint64(cfg.MaxDeliver) {
-		logger.Log().Errorf("nats: giving up on message on %s after %d deliveries: %v",
+		logger.FromContext(ctx).Errorf("nats: giving up on message on %s after %d deliveries: %v",
 			msg.Subject(), delivered, handlerErr)
 		return msg.TermWithReason("max deliver reached: " + handlerErr.Error())
 	}
 
 	delay := m.nakDelay(cfg, delivered)
-	logger.Log().Warnf("nats: handler failed for %s (delivery %d), redelivering in %s: %v",
+	logger.FromContext(ctx).Warnf("nats: handler failed for %s (delivery %d), redelivering in %s: %v",
 		msg.Subject(), delivered, delay, handlerErr)
 	return msg.NakWithDelay(delay)
 }

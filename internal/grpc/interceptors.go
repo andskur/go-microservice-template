@@ -25,12 +25,12 @@ func loggingInterceptor() grpc.UnaryServerInterceptor {
 			method = info.FullMethod
 		}
 
-		logger.Log().WithField("method", method).Info("grpc request")
+		logger.FromContext(ctx).WithField("method", method).Info("grpc request")
 
 		resp, err := handler(ctx, req)
 
 		if err != nil {
-			logger.Log().WithField("method", method).Errorf("grpc error: %v", err)
+			logger.FromContext(ctx).WithField("method", method).Errorf("grpc error: %v", err)
 		}
 
 		return resp, err
@@ -47,7 +47,7 @@ func recoveryInterceptor() grpc.UnaryServerInterceptor {
 	) (resp interface{}, err error) {
 		defer func() {
 			if r := recover(); r != nil {
-				logger.Log().Errorf("grpc panic recovered: %v\n%s", r, debug.Stack())
+				logger.FromContext(ctx).Errorf("grpc panic recovered: %v\n%s", r, debug.Stack())
 				err = status.Errorf(codes.Internal, "internal server error: %v", r)
 			}
 		}()
