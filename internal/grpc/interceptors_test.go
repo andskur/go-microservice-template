@@ -91,7 +91,7 @@ func TestRecoveryInterceptor_Panic(t *testing.T) {
 		t.Fatalf("expected Internal code, got %v", st.Code())
 	}
 
-	if st.Message() == "" {
-		t.Fatalf("expected non-empty error message")
+	if st.Message() != "internal server error" {
+		t.Fatalf("expected fixed message without the panic value, got %q", st.Message())
 	}
 }

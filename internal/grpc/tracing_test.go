@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
@@ -57,7 +56,7 @@ func TestServer_TracingPropagation(t *testing.T) {
 
 	// Client with the same stats handler the grpc client module uses.
 	client, err := userservice.New(addr, 5*time.Second, keepalive.ClientParameters{Time: 10 * time.Second},
-		grpc.WithStatsHandler(otelgrpc.NewClientHandler()))
+		grpc.WithStatsHandler(tracing.GRPCClientHandler()))
 	if err != nil {
 		t.Fatalf("client: %v", err)
 	}

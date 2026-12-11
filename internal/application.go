@@ -164,7 +164,7 @@ func (app *App) registerModules() error {
 
 		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient, httpmod.WithRedis(redisClient))
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
-		httpModule.SetTracing(app.tracingEnabled())
+		httpModule.SetTracing(app.tracingEnabled(), app.tracingEnabled() && app.config.Tracing.PublicEndpoint)
 		app.modules.Register(httpModule)
 
 		// Initialize HTTP module

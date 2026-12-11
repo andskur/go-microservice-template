@@ -378,14 +378,18 @@ websocket:
 
 ### Tracing Module (OpenTelemetry)
 - Optional; enabled via `tracing.enabled=true`. Config `config.TracingConfig` (`tracing.*`: `endpoint` host:port,
-  `protocol` grpc|http, `insecure`, `sample_ratio` 0..1), defaults in `config/init.go`.
+  `protocol` grpc|http, `insecure`, `sample_ratio` 0..1, `public_endpoint`), defaults in `config/init.go`.
 - Module: `internal/tracing/` (Init installs global TracerProvider + W3C TraceContext/Baggage propagator and registers
   the `trace_id`/`span_id` log extractor; Stop flushes with a 5s cap; HealthCheck always nil).
 - Registered in `registerModules` right after the health module and before everything else (`app.registerTracing()`),
   so transports see the provider; it stops after them (flushing their spans).
 - Transports get `SetTracing(app.tracingEnabled())`: HTTP adds `middlewares.Tracing` (otelhttp, outermost, health
-  excluded) + `middlewares.TraceRoute` builder (span name `METHOD /route`); gRPC server adds `TracingOption()`
-  (otelgrpc, health excluded); gRPC client module adds the otelgrpc client stats handler. Disabled = nothing installed.
+  excluded; `public_endpoint` = new root span + drop baggage) + `middlewares.TraceRoute` builder (span name
+  `METHOD /route`); gRPC server adds `TracingOption()` (`tracing.GRPCServerHandler()`, health excluded); gRPC client
+  module adds `tracing.GRPCClientHandler()`. Disabled = nothing installed.
+- Privacy: otelhttp sees a scrubbed request copy (no query, client IP, forwarding/User-Agent headers); gRPC stats
+  handlers are wrapped by `tracing.ScrubStatusMessages` (span status = code name only). Never put user input in gRPC
+  status messages; recovery logs the panic type + stack, never the value.
 - New transports (e.g. NATS) propagate via `otel.GetTextMapPropagator()`; log with `logger.FromContext(ctx)`.
 - Tests: install `sdktrace` + `tracetest.SpanRecorder` as global provider and restore it in `t.Cleanup`.
 

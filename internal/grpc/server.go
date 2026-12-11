@@ -7,8 +7,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc/filters"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
@@ -17,6 +15,7 @@ import (
 
 	"microservice-template/config"
 	"microservice-template/internal/tlsconfig"
+	"microservice-template/internal/tracing"
 	"microservice-template/pkg/logger"
 )
 
@@ -110,11 +109,10 @@ func serverCredentials(cfg *config.TLSConfig) (credentials.TransportCredentials,
 
 // TracingOption returns the OpenTelemetry stats handler: server spans and
 // trace context extraction from incoming metadata, using the global
-// TracerProvider/propagator. Health checks are not traced.
+// TracerProvider/propagator. Health checks are not traced; status messages
+// are kept out of spans (see tracing.ScrubStatusMessages).
 func TracingOption() grpc.ServerOption {
-	return grpc.StatsHandler(otelgrpc.NewServerHandler(
-		otelgrpc.WithFilter(filters.Not(filters.HealthCheck())),
-	))
+	return grpc.StatsHandler(tracing.GRPCServerHandler())
 }
 
 // RegisterHealthService registers the standard gRPC health check service.
