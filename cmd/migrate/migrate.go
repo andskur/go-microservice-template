@@ -40,7 +40,15 @@ func newCmd(open func() (migrator, error)) *cobra.Command {
 		Use:   "migrate",
 		Short: "Apply the embedded database migrations",
 		Long: "Apply the SQL migrations embedded in the binary to the database configured by database.*\n" +
-			"(DATABASE_HOST, DATABASE_USER, DATABASE_SSL_MODE, ...). database.enabled is not required.",
+			"(DATABASE_HOST, DATABASE_USER, DATABASE_SSL_MODE, ...). database.enabled is not required.\n" +
+			"Socket reads and writes use database.migrate_timeout, not read_timeout/write_timeout.",
+		// Without a subcommand (or with a typo such as "upp") this must fail, not
+		// print help and exit 0: a PreSync Job with wrong args would otherwise
+		// succeed without migrating.
+		Args: cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return errors.New("a subcommand is required: up, down N, version, force V")
+		},
 	}
 
 	cmd.AddCommand(
@@ -67,6 +75,8 @@ func newCmd(open func() (migrator, error)) *cobra.Command {
 		&cobra.Command{
 			Use:   "force VERSION",
 			Short: "Set the version without running migrations (recover from a dirty state)",
+			Long: "Set the version without running migrations (recover from a dirty state).\n" +
+				"VERSION -1 means no migrations applied; pass it after --: migrate force -- -1",
 			Args:  cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				v, err := strconv.Atoi(args[0])

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 type fakeMigrator struct {
@@ -30,14 +32,16 @@ func (f *fakeMigrator) Version() (uint, bool, bool, error) { return f.version, f
 func (f *fakeMigrator) GracefulStop()                      {}
 func (f *fakeMigrator) Close() error                       { f.closed = true; return nil }
 
+// execute runs "migrate <args>" under a root command, as the service binary does.
 func execute(t *testing.T, f *fakeMigrator, args ...string) (string, error) {
 	t.Helper()
-	cmd := newCmd(func() (migrator, error) { return f, nil })
+	root := &cobra.Command{Use: "service"}
+	root.AddCommand(newCmd(func() (migrator, error) { return f, nil }))
 	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetErr(&out)
-	cmd.SetArgs(args)
-	err := cmd.Execute()
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs(append([]string{"migrate"}, args...))
+	err := root.Execute()
 	return out.String(), err
 }
 
@@ -95,6 +99,28 @@ func TestMigrateForce(t *testing.T) {
 	}
 	if _, err := execute(t, &fakeMigrator{}, "force", "x"); err == nil {
 		t.Fatal("force x: expected an error")
+	}
+}
+
+func TestMigrateRequiresSubcommand(t *testing.T) {
+	for _, args := range [][]string{{}, {"upp"}, {"Up"}} {
+		f := &fakeMigrator{}
+		if _, err := execute(t, f, args...); err == nil {
+			t.Errorf("migrate %v: expected an error, not help with exit 0", args)
+		}
+		if len(f.calls) != 0 {
+			t.Errorf("migrate %v: migrator called: %v", args, f.calls)
+		}
+	}
+}
+
+func TestMigrateForceMinusOne(t *testing.T) {
+	f := &fakeMigrator{}
+	if _, err := execute(t, f, "force", "--", "-1"); err != nil {
+		t.Fatalf("force -- -1: %v", err)
+	}
+	if len(f.calls) != 1 || f.calls[0] != "force" {
+		t.Fatalf("calls = %v, want [force]", f.calls)
 	}
 }
 
