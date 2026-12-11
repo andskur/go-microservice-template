@@ -11,12 +11,12 @@ import (
 )
 
 // DocumentEmbeddingDims is the dimension of the example embedding column
-// (`vector(3)` in migration 000004). Real models use e.g. 384, 768 or 1536.
+// (`vector(3)` in docs/examples/pgvector). Real models use e.g. 384, 768 or 1536.
 const DocumentEmbeddingDims = 3
 
-// Document is an optional example model showing a pgvector column with Bun.
-// The backing table only exists when the pgvector extension is available
-// (see db/migrations/000004_documents_pgvector_example.up.sql); nothing in the
+// Document is an opt-in example model showing a pgvector column with Bun.
+// Its table is not created by default: the migration is in docs/examples/pgvector
+// and is applied only after you copy it into db/migrations. Nothing in the
 // template depends on it, so delete it if you do not need vector search.
 //
 //nolint:govet // field alignment kept for readability and conventional ordering

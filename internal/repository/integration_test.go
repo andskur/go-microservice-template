@@ -98,7 +98,7 @@ func TestIntegration_Documents_PgvectorExample(t *testing.T) {
 		t.Fatalf("check documents table: %v", err)
 	}
 	if !exists {
-		t.Skip("documents table missing (pgvector not available); skipping pgvector example")
+		t.Skip("documents table missing (pgvector example is opt-in, see docs/examples/pgvector); skipping")
 	}
 
 	near := &models.Document{Content: "near", Embedding: pgvector.NewVector([]float32{1, 0, 0})}

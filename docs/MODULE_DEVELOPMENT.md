@@ -394,11 +394,11 @@ func (r *PostgresRepository) UserBy(user *models.User, getter UserGetter) error 
 - Unit-test SQL without a database: `bun.NewDB(sql.OpenDB(pgdriver.NewConnector()), pgdialect.New())` never dials until a query runs, so `query.String()` renders SQL offline (see `internal/repository/user_getter_test.go`).
 - Integration tests run only when `TEST_DATABASE_URL` is set (see `internal/repository/integration_test.go`).
 
-**pgvector (optional example):**
+**pgvector (opt-in example, not applied by default):**
 - `models.Document` has `Embedding pgvector.Vector bun:"embedding,type:vector(3)"` (`github.com/pgvector/pgvector-go`).
-- Migration `000004` creates the extension, table and an HNSW index only if `vector` is available on the server; otherwise it is a no-op.
+- The example migration (extension, `documents` table, HNSW index) is in `docs/examples/pgvector/`; copy it into `db/migrations` to opt in. See that README.
 - Nearest-neighbor query: `db.NewSelect().Model(&doc).OrderExpr("embedding <=> ?", pgvector.NewVector(q)).Limit(1).Scan(ctx)`.
-- docker-compose uses `pgvector/pgvector:0.8.1-pg16`. Remove the model and migration if you do not need vector search.
+- docker-compose uses `pgvector/pgvector:0.8.1-pg16` so the example can be tried locally. Remove the model and the example if you do not need vector search.
 
 
 ### 5. Fast Health Checks
