@@ -227,7 +227,9 @@ type TracingConfig struct {
 	Protocol    string  `mapstructure:"protocol"`     // OTLP transport: grpc (default) or http
 	SampleRatio float64 `mapstructure:"sample_ratio"` // 0..1, ParentBased(TraceIDRatioBased)
 	Insecure    bool    `mapstructure:"insecure"`     // plaintext connection to the collector
-	Enabled     bool    `mapstructure:"enabled"`      // Enable tracing module
+	// PublicEndpoint: HTTP server ignores incoming trace context/baggage (new root span, remote parent as link).
+	PublicEndpoint bool `mapstructure:"public_endpoint"`
+	Enabled        bool `mapstructure:"enabled"` // Enable tracing module
 }
 
 // DatabaseConfig holds database connection settings.

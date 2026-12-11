@@ -30,6 +30,7 @@ func setDefaults() {
 	viper.SetDefault("tracing.protocol", "grpc")
 	viper.SetDefault("tracing.insecure", true) // plaintext, typical for an in-cluster/sidecar collector
 	viper.SetDefault("tracing.sample_ratio", 1.0)
+	viper.SetDefault("tracing.public_endpoint", false) // true on internet-facing edges (gateway)
 
 	// Database/Repository module defaults
 	viper.SetDefault("database.enabled", false)

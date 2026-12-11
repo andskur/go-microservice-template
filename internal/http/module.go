@@ -53,6 +53,7 @@ type Module struct {
 	addr        atomic.Pointer[net.Addr] // set once listening; read concurrently
 	serving     atomic.Bool
 	tracing     bool
+	tracingPub  bool
 }
 
 // Option configures optional HTTP module dependencies.
@@ -87,9 +88,11 @@ func (m *Module) SetHealthChecker(fn handlers.HealthChecker) {
 }
 
 // SetTracing enables OpenTelemetry server spans (health endpoints excluded).
-// Call before Init.
-func (m *Module) SetTracing(enabled bool) {
+// publicEndpoint distrusts incoming trace context and baggage (internet-facing
+// edge, see middlewares.TracingOptions). Call before Init.
+func (m *Module) SetTracing(enabled, publicEndpoint bool) {
 	m.tracing = enabled
+	m.tracingPub = publicEndpoint
 }
 
 // Name returns the module identifier.
@@ -236,7 +239,10 @@ func (m *Module) initAPI() error {
 	chain := alice.New()
 	var builder middleware.Builder // nil = passthrough
 	if m.tracing {
-		chain = chain.Append(middlewares.Tracing(HealthAliasPath, versionedHealth))
+		chain = chain.Append(middlewares.Tracing(middlewares.TracingOptions{
+			PublicEndpoint: m.tracingPub,
+			ExcludePaths:   []string{HealthAliasPath, versionedHealth},
+		}))
 		builder = middlewares.TraceRoute
 	}
 	m.handler = chain.Append(

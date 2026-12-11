@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -210,6 +211,9 @@ func TestGetUserByEmail_NotFound(t *testing.T) {
 
 	if st.Code() != codes.NotFound {
 		t.Errorf("expected code %v, got %v", codes.NotFound, st.Code())
+	}
+	if strings.Contains(st.Message(), req.Email) {
+		t.Errorf("status message must not contain the email: %q", st.Message())
 	}
 }
 

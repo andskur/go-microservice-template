@@ -612,10 +612,14 @@ Optional, off by default. When enabled, the tracing module is registered right a
 | `tracing.protocol` | `TRACING_PROTOCOL` | `grpc` | OTLP transport: `grpc` or `http`. |
 | `tracing.insecure` | `TRACING_INSECURE` | `true` | Plaintext to the collector (typical for a sidecar/in-cluster collector). Set `false` for TLS. |
 | `tracing.sample_ratio` | `TRACING_SAMPLE_RATIO` | `1.0` | Fraction of new traces sampled (0..1); an incoming sampled parent is always honored. |
+| `tracing.public_endpoint` | `TRACING_PUBLIC_ENDPOINT` | `false` | Internet-facing edge (e.g. a gateway): the HTTP server ignores incoming `traceparent` (new root span, remote parent kept as a link, so clients cannot force or suppress sampling) and drops incoming `baggage`. |
+| - | `OTEL_EXPORTER_OTLP_TRACES_TIMEOUT` | `10000` | Exporter timeout in ms (standard OTel env var, read by the OTLP exporter). |
 
 - Resource: `service.name` and `service.version` from `pkg/version`, `deployment.environment.name` from `env`; `OTEL_RESOURCE_ATTRIBUTES`/`OTEL_SERVICE_NAME` are merged too.
 - Instrumented when enabled: HTTP server (`otelhttp`, span names like `GET /api/v1/users`, health endpoints excluded), gRPC server and the gRPC client module (`otelgrpc` stats handlers, gRPC health checks excluded). When disabled, no instrumentation is installed at all.
 - Logs: entries written with `logger.FromContext(ctx)` inside a span get `trace_id` and `span_id` fields.
+- Privacy: spans carry ids and codes only. The HTTP server span never records the query string (`url.query`), the client IP (`client.address`, `network.peer.address`, incl. `X-Forwarded-For`/`Forwarded`) or `user_agent.original`: otelhttp only sees a scrubbed copy of the request, while handlers still get the original. gRPC span status descriptions carry the status code name only, never the status message (`tracing.ScrubStatusMessages`), on both client and server. Still, keep user input out of gRPC status messages and panic values out of logs (recovery logs the panic type and stack only).
+- Sampling strategy: `ParentBased(TraceIDRatioBased(sample_ratio))` is head sampling, so it drops errors as readily as successes. Recommended: run services at `1.0` and do tail sampling in the collector (e.g. Grafana Alloy / OTel Collector `tail_sampling`: keep every error trace plus a percentage of the rest). Setting e.g. `0.2` in the service is simpler but loses about 80% of error traces before they reach the collector.
 - Propagation is global (`otel.GetTextMapPropagator()`), so other transports (e.g. NATS message headers) inject/extract with the same propagator.
 
 ```bash

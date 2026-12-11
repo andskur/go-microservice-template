@@ -46,7 +46,7 @@ func TestModule_TracingSpans(t *testing.T) {
 	cfg.RateLimit.Enabled = false
 	module := NewModule(cfg, &mockService{}, nil)
 	module.SetHealthChecker(func(context.Context) map[string]error { return nil })
-	module.SetTracing(true)
+	module.SetTracing(true, false)
 	if err := module.Init(context.Background()); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
