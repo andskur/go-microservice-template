@@ -340,7 +340,10 @@ websocket:
 - `Publish(ctx, subject, data, opts...)`: retries with exponential backoff, same `Nats-Msg-Id` for every attempt (`WithMsgID` for a stable key). Publish-after-commit can lose the event if the process dies between commit and publish (outbox caveat, documented in `docs/NATS_GUIDE.md`).
 - Workers: `RegisterHandler(stream, durable, handler)` before Start. `nil` → Ack; error → NakWithDelay (consumer backoff or `nak_delay`); `nats.Permanent(err)`, panic, or `max_deliver` reached → Term. Handlers must not ack themselves.
 - Trace context: injected/extracted via `otel.GetTextMapPropagator()` in message headers; consumer span from global tracer.
-- HealthCheck: connection status CONNECTED. docker-compose has a `nats` service (`-js`, monitoring 8222).
+- `EnsureStream(ctx, config.NATSStreamConfig)` / `EnsureConsumer(ctx, config.NATSConsumerConfig)`: same parsing/validation as the config lists; call after Init (consumer: before Start) for names built from service config/env (e.g. `NATS_STREAM_ORACLE_PHOTO`).
+- Messages carry ids only (e.g. `{"id":"..."}`); workers load the rest from the DB. Never put sensitive fields in a message.
+- Handler panics are logged with `debug.Stack()` and Term'd.
+- HealthCheck: connection status CONNECTED (fails during reconnect); a readiness signal, never liveness. docker-compose has a `nats` service (`-js`, monitoring 8222).
 - Tests: embedded `nats-server` (JetStream, `t.TempDir()` store, random port); `go test -race ./internal/nats/...`.
 
 ### Repository Layer with go-pg

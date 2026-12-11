@@ -362,7 +362,9 @@ consumidores durables definidos en el archivo de configuración (`nats.streams`,
 del stream, reintenta con backoff y usa `Nats-Msg-Id` para deduplicar. `RegisterHandler` ejecuta workers: `nil` → Ack,
 error → Nak con retraso, `nats.Permanent(err)` o `max_deliver` alcanzado → Term. El contexto de trazas viaja en las
 cabeceras. Publicar después del commit puede perder el evento si el proceso muere entre ambos; usa un outbox
-transaccional si importa. Detalles y todas las claves en [docs/NATS_GUIDE.md](./docs/NATS_GUIDE.md).
+transaccional si importa. Los mensajes llevan solo ids; el worker carga el resto de la base de datos. `EnsureStream` y
+`EnsureConsumer` crean streams y consumidores desde claves de configuración propias del servicio. El health check
+(conexión `CONNECTED`) es una señal de readiness, no de liveness. Detalles y todas las claves en [docs/NATS_GUIDE.md](./docs/NATS_GUIDE.md).
 
 ### Agregar módulos personalizados
 

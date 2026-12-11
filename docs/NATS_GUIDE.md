@@ -19,8 +19,11 @@ curl http://localhost:8222/healthz
 
 ## Configuration
 
-Scalar settings can come from env vars (`nats.url` -> `NATS_URL`). Streams and consumers are
-lists, so define them in a config file (`--config config.yaml`).
+Scalar settings can come from env vars (`nats.url` -> `NATS_URL`), including the auth keys
+(`NATS_USER`, `NATS_PASSWORD`, `NATS_TOKEN`, `NATS_CREDS_FILE`), so credentials can come from a
+Kubernetes Secret. Streams and consumers are lists, so define them in a config file
+(`--config config.yaml`), or create them in code from your own config keys (see
+[Streams and consumers from code](#streams-and-consumers-from-code)).
 
 ```yaml
 nats:
@@ -62,6 +65,42 @@ Streams and consumers are created or updated on `Init` (`CreateOrUpdateStream` /
 `CreateOrUpdateConsumer`), so restarting with changed settings updates them in place.
 Settings the server cannot change (for example storage type) make `Init` fail with the server error.
 
+### Streams and consumers from code
+
+When stream names and subjects come from per-environment config (for example
+`NATS_STREAM_ORACLE_PHOTO=STAGING_ORACLE_PHOTO`, `NATS_SUBJECT_ORACLE_PHOTO=staging.oracle.photo`),
+create them in code with `EnsureStream` and `EnsureConsumer`. They take the same
+`config.NATSStreamConfig` / `config.NATSConsumerConfig` structs as the config lists, with the same
+duration parsing and checks (e.g. `max_deliver` must exceed the `backoff` entries), and are
+idempotent. Call them after `Init` and before `Start` (`EnsureStream` also works after `Start`),
+then bind the handler:
+
+```go
+stream := config.NATSStreamConfig{
+	Name:      cfg.Oracle.PhotoStream,          // NATS_STREAM_ORACLE_PHOTO
+	Subjects:  []string{cfg.Oracle.PhotoSubject}, // NATS_SUBJECT_ORACLE_PHOTO
+	Retention: "workqueue",
+	MaxAge:    "24h",
+	Replicas:  3,
+}
+if err := app.nats.EnsureStream(ctx, stream); err != nil {
+	return fmt.Errorf("ensure photo stream: %w", err)
+}
+consumer := config.NATSConsumerConfig{
+	Stream:     stream.Name,
+	Durable:    "oracle-photo-worker",
+	AckWait:    "2m",
+	MaxDeliver: 5,
+	Backoff:    []string{"5s", "30s", "2m"},
+}
+if err := app.nats.EnsureConsumer(ctx, consumer); err != nil {
+	return fmt.Errorf("ensure photo consumer: %w", err)
+}
+if err := app.nats.RegisterHandler(consumer.Stream, consumer.Durable, worker.Handle); err != nil {
+	return fmt.Errorf("register photo worker: %w", err)
+}
+```
+
 ## Wiring
 
 `internal/application.go` registers the module in `registerNATS` (infrastructure level, before the
@@ -90,8 +129,20 @@ consumers without a handler are left alone (another service may consume them).
 
 ## Publishing
 
+**Messages carry ids only.** Publish the id of a row the publisher has already committed
+(e.g. `{"id":"..."}`) and have the worker load the rest from the database. The stream then
+never holds personal or sensitive data (it is kept for the stream's retention and may be
+replicated), the message stays small, and a redelivered message always sees the current state
+of the row, not a stale copy.
+
 ```go
-_, err := s.events.Publish(ctx, "jobs.email", payload,
+payload, err := json.Marshal(struct {
+	ID string `json:"id"`
+}{ID: order.ID.String()})
+if err != nil {
+	return fmt.Errorf("encode order event: %w", err)
+}
+_, err = s.events.Publish(ctx, "jobs.email", payload,
 	natsmod.WithMsgID("order-"+order.ID.String()+"-confirmation"),
 	natsmod.WithHeader("Content-Type", "application/json"),
 )
@@ -116,11 +167,20 @@ an `outbox` table in the same transaction, and have a relay loop publish pending
 
 ```go
 func (w *EmailWorker) Handle(ctx context.Context, msg jetstream.Msg) error {
-	var job EmailJob
+	var job struct {
+		ID string `json:"id"`
+	}
 	if err := json.Unmarshal(msg.Data(), &job); err != nil {
 		return natsmod.Permanent(fmt.Errorf("decode email job: %w", err)) // poison: Term
 	}
-	if err := w.sender.Send(ctx, job); err != nil {
+	order, err := w.orders.Get(ctx, job.ID) // load the rest from the database
+	if errors.Is(err, ErrOrderNotFound) {
+		return natsmod.Permanent(err) // nothing to do: Term
+	}
+	if err != nil {
+		return fmt.Errorf("load order: %w", err) // retried
+	}
+	if err := w.sender.Send(ctx, order); err != nil {
 		return fmt.Errorf("send email: %w", err) // retried
 	}
 	return nil // Ack
@@ -138,6 +198,9 @@ The runner settles the message from the handler result; handlers must not Ack/Na
 
 Call `msg.InProgress()` from long-running handlers to extend `ack_wait`.
 
+A panicking handler is recovered: the panic value and its stack trace are logged at error level
+together with the subject, and the message is terminated.
+
 ## Tracing
 
 `Publish` injects the trace context of `ctx` into the message headers and each handler's `ctx`
@@ -152,7 +215,11 @@ propagator and tracer provider; nothing else needs to change.
 - `Stop`: stop consuming (buffered, unprocessed messages are redelivered after `ack_wait`), wait for
   in-flight handlers until the stop deadline, cancel the handler context if it expires, then drain and
   close the connection. Idempotent.
-- `HealthCheck`: error unless the connection status is `CONNECTED`; included in `GET /health`.
+- `HealthCheck`: error unless the connection status is `CONNECTED`, so it also fails during a
+  reconnect, a drain or after close. It answers "can this pod publish and consume right now", which
+  is a **readiness** question: wire it to readiness (`/ready`), not liveness. The client reconnects
+  on its own, so a short NATS outage should take pods out of rotation rather than restart them all.
+  Until the template splits liveness and readiness it is included in `GET /health`.
 
 ## Testing
 

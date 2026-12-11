@@ -369,7 +369,10 @@ On `Init` it connects and creates or updates the streams and durable pull consum
 `Publish(ctx, subject, data, opts...)` (stream ack, retries with backoff, `Nats-Msg-Id` dedup) and
 `RegisterHandler(stream, durable, handler)` for workers: `nil` → Ack, error → Nak with delay (consumer `backoff` or
 `nak_delay`), `nats.Permanent(err)`/panic or `max_deliver` reached → Term. Trace context travels in message headers
-via the global OTel propagator. `Stop` stops consuming and waits for in-flight handlers. Health: connection `CONNECTED`.
+via the global OTel propagator. `Stop` stops consuming and waits for in-flight handlers. Health: connection `CONNECTED`
+(a readiness signal, not liveness: it also fails during a reconnect). `EnsureStream`/`EnsureConsumer` create streams and
+consumers from a service's own config keys (e.g. env-prefixed names). Messages should carry ids only; the worker loads
+the rest from the database.
 
 | Key | Env | Default |
 |-----|-----|---------|
