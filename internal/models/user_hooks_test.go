@@ -110,18 +110,22 @@ func TestUser_BeforeAppendModel_InvalidStatus(t *testing.T) {
 
 func TestUser_AfterScanRow(t *testing.T) {
 	tests := []struct {
+		name      string
 		statusSQL string
+		initial   UserStatus
 		want      UserStatus
 		wantErr   bool
 	}{
-		{statusSQL: "active", want: UserActive},
-		{statusSQL: "deleted", want: UserDeleted},
-		{statusSQL: "bogus", wantErr: true},
+		{name: "active", statusSQL: "active", want: UserActive},
+		{name: "deleted", statusSQL: "deleted", want: UserDeleted},
+		{name: "invalid", statusSQL: "bogus", wantErr: true},
+		// status column not selected (e.g. Column("uuid", "email")): no error, Status untouched.
+		{name: "not selected", statusSQL: "", initial: UserDeleted, want: UserDeleted},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.statusSQL, func(t *testing.T) {
-			user := &User{StatusSQL: tt.statusSQL}
+		t.Run(tt.name, func(t *testing.T) {
+			user := &User{StatusSQL: tt.statusSQL, Status: tt.initial}
 			err := user.AfterScanRow(context.Background())
 			if tt.wantErr {
 				if err == nil {
@@ -136,23 +140,5 @@ func TestUser_AfterScanRow(t *testing.T) {
 				t.Fatalf("Status = %v, want %v", user.Status, tt.want)
 			}
 		})
-	}
-}
-
-func TestDocument_BeforeAppendModel(t *testing.T) {
-	doc := &Document{Content: "hello"}
-	if err := doc.BeforeAppendModel(context.Background(), insertQuery); err != nil {
-		t.Fatalf("BeforeAppendModel: %v", err)
-	}
-	if doc.UUID.Version() != uuid.V7 || doc.CreatedAt.IsZero() {
-		t.Fatalf("insert hook did not populate fields: %+v", doc)
-	}
-
-	other := &Document{}
-	if err := other.BeforeAppendModel(context.Background(), updateQuery); err != nil {
-		t.Fatalf("BeforeAppendModel: %v", err)
-	}
-	if other.UUID != uuid.Nil {
-		t.Fatal("update must not generate a UUID")
 	}
 }

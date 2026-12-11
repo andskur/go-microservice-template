@@ -79,8 +79,14 @@ func (u *User) BeforeAppendModel(_ context.Context, query bun.Query) error {
 }
 
 // AfterScanRow is a Bun hook called after a row is scanned into the model.
-// It converts the StatusSQL string back to the Status enum.
+// It converts the StatusSQL string back to the Status enum. When the query did not
+// select the status column (e.g. Column("uuid", "email")), StatusSQL is empty and
+// Status is left unchanged.
 func (u *User) AfterScanRow(_ context.Context) error {
+	if u.StatusSQL == "" {
+		return nil
+	}
+
 	status, err := UserStatusFromString(u.StatusSQL)
 	if err != nil {
 		return fmt.Errorf("parse user status: %w", err)
