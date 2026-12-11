@@ -177,8 +177,10 @@ Strict keys:
   env (`GRPC_CLIENTS_BILLING_TLS_BOGUS`).
 - Client names must not end in `_tls` (nor `_keep_alive`): `GRPC_CLIENTS_X_TLS_ENABLED` would otherwise be
   both client `x_tls` field `enabled` and client `x` field `tls.enabled`.
-- `grpc.tls` in the config file accepts only the server keys; the client-only `server_name` and unknown keys
-  are rejected. `server_name` on a server and `require_client_cert` on a client also fail Init.
+- `grpc.tls` accepts only the server keys and the deprecated `grpc_client.tls` only the client keys, in the
+  config file and in env (`GRPC_TLS_*`, `GRPC_CLIENT_TLS_*`, read from the environment at startup by
+  `config.ValidateTLSKeys`). A typo (`GRPC_TLS_CA_FILEE`), the client-only `server_name` on the server or the
+  server-only `require_client_cert` on a client is rejected at startup, and also fails Init.
 
 Behavior:
 - Minimum TLS 1.2; TLS 1.3 is negotiated whenever both sides support it.
@@ -194,7 +196,13 @@ Behavior:
 - `pkg/tlsreload` and `internal/tlsconfig` do not depend on gRPC; reuse them for other transports
   (`Reloader.ServerConfig(clientAuth, "h2", "http/1.1")` for HTTPS).
 
-Probe a TLS server:
+**Kubernetes probes with mTLS.** With `grpc.tls.enabled=true` the gRPC port accepts only TLS and, by default,
+requires a client certificate, so the kubelet's built-in `grpc:` probe (always plaintext) fails and the pod
+restarts. Probe the plaintext health port instead (`HEALTH_ENABLED=true`, `HEALTH_PORT`, default 8081;
+template #52): liveness `httpGet /health`, readiness `httpGet /ready`. It is not behind TLS and is not in the
+Service.
+
+Probe a TLS server by hand:
 ```bash
 grpcurl -cacert ca.crt -cert tls.crt -key tls.key localhost:9090 list
 ```

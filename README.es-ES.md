@@ -262,8 +262,9 @@ Los nombres usan minúsculas, dígitos y `_`, empiezan por una letra y no termin
 `grpc_clients.<nombre>.tls` aceptan `enabled` (false), `cert_file`, `key_file`, `ca_file`,
 `require_client_cert` (solo servidor, true; requiere `ca_file`), `server_name` (solo clientes) y
 `reload_interval` ("30s"). Los certificados y el bundle de CA se recargan desde disco cuando cambian
-(rotación de cert-manager), sin reiniciar. TLS 1.2 como mínimo; una configuración inválida falla al
-arrancar. Variables: `GRPC_TLS_ENABLED`, `GRPC_TLS_CERT_FILE`, `GRPC_CLIENTS_<NOMBRE>_TLS_CA_FILE`, etc.
+(rotación de cert-manager), sin reiniciar. TLS 1.2 como mínimo; una configuración inválida o una clave
+desconocida (en el archivo o en `GRPC_TLS_*` / `GRPC_CLIENT_TLS_*` / `GRPC_CLIENTS_*`) falla al arrancar.
+Con mTLS, las sondas de Kubernetes usan el puerto de salud en texto plano (`HEALTH_PORT`, `/health`, `/ready`). Variables: `GRPC_TLS_ENABLED`, `GRPC_TLS_CERT_FILE`, `GRPC_CLIENTS_<NOMBRE>_TLS_CA_FILE`, etc.
 Detalles en [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
 
 **Patrones de integración de manejadores:**

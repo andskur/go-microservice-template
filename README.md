@@ -303,7 +303,7 @@ export GRPC_CLIENTS_BILLING_TLS_ENABLED=true GRPC_CLIENTS_BILLING_TLS_CA_FILE=/e
 
 Certificates and the CA bundle are reloaded from disk when they change (cert-manager rotation, secret
 symlink swaps), so new handshakes use them without a restart. TLS 1.2 is the minimum. Invalid settings
-fail at startup, and so do unknown keys under `grpc_clients.<name>.tls` (file and env) and `grpc.tls` (file). See [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
+fail at startup, and so do unknown keys under `grpc_clients.<name>.tls`, `grpc.tls` and `grpc_client.tls` (file and env). See [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
 
 **Handler integration patterns:**
 
