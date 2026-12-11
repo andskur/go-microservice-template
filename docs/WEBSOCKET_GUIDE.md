@@ -215,9 +215,11 @@ Note: Client must be subscribed to the room to publish.
     "client_id": "uuid-string",
     "message": "Connected to WebSocket server"
   },
-  "timestamp": 0
+  "timestamp": 1234567890123
 }
 ```
+
+Like every server message, `connected` carries `timestamp` in Unix milliseconds.
 
 #### Subscribed
 ```json
@@ -521,8 +523,12 @@ func (h *MessageHandlers) HandleMessage(client *Client, msg *IncomingMessage) {
     
     default:
         // Dispatch to handlers registered via RegisterCustomHandler
-        if err := h.HandleCustomMessage(context.Background(), client, msg.Type, msg.Data); err != nil {
+        err := h.HandleCustomMessage(context.Background(), client, msg.Type, msg.Data)
+        switch {
+        case errors.Is(err, ErrUnknownMessageType):
             client.SendMessage(NewErrorMessage(ErrMsgUnknownType))
+        case err != nil:
+            client.SendMessage(NewErrorMessage(err.Error()))
         }
     }
 }

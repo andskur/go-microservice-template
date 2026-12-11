@@ -632,12 +632,12 @@ See the following structure for a complete database module example:
 
 ```
 internal/
-├── models/                # Domain models (go-pg tags + hooks)
+├── models/                # Domain models (ORM tags + hooks)
 │   └── user.go
 └── repository/            # Database module (registered when database.enabled=true)
     ├── module.go          # Implements module.Module; owns *pg.DB; SELECT 1 health check
     ├── interface.go       # IRepository
-    ├── postgres.go        # go-pg implementation
+    ├── postgres.go        # PostgreSQL implementation
     └── user_getter.go     # UserGetter enum (lookup by UUID/email)
 ```
 
@@ -908,7 +908,7 @@ func TestGetWidget_NotFound(t *testing.T) {
 }
 ```
 
-See `internal/http/handlers/users_test.go` for complete examples.
+See `internal/http/handlers/handlers_test.go` for complete examples.
 
 ### HTTP Error Mapping Pattern
 
@@ -1310,7 +1310,7 @@ func (app *App) registerGRPCClients() error {
 **Step 8: Test with Mock**
 
 ```go
-// internal/http/handlers/users_test.go
+// internal/http/handlers/handlers_test.go
 import "microservice-template/internal/grpcclient/mock"
 
 func TestGetUserByEmail_Success(t *testing.T) {

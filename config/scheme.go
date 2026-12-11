@@ -212,7 +212,7 @@ type Scheme struct {
 
 // DatabaseConfig holds database connection settings.
 type DatabaseConfig struct {
-	Driver          string `mapstructure:"driver"` // only postgres is supported (go-pg)
+	Driver          string `mapstructure:"driver"` // only postgres is supported
 	Host            string `mapstructure:"host"`
 	Name            string `mapstructure:"name"` // database name
 	User            string `mapstructure:"user"`

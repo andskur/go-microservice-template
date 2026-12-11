@@ -323,7 +323,7 @@ buf-lint: tools
 
 .PHONY: buf-breaking
 buf-breaking: tools
-	@$(HAS_PROTOCOLS) || (echo "Error: no .proto files under $(PROTO_DIR) (run 'make proto-setup')" && exit 1)
+	@$(HAS_PROTOCOLS) || (echo "Error: no .proto files under $(PROTO_DIR) (run make proto-setup, or remove the empty directory first)" && exit 1)
 	$(BUF) breaking $(PROTO_DIR) --against '.git#branch=main,subdir=protocols'
 
 .PHONY: proto-clean
