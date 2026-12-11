@@ -28,7 +28,7 @@ Use a short `requirements.md` (keep it concise):
 
 ## Microservices (one per section)
 - Name: <service>
-- Modules: (grpc/http/grpc_client/repository) on/off
+- Modules: (grpc/http/grpc_clients/repository) on/off
 - Database: yes/no; migrations needed
 - Business logic: bullets for main flows
 - Config: required env vars (.env.example)
@@ -37,7 +37,7 @@ Use a short `requirements.md` (keep it concise):
 ## Docker Compose
 - Services: postgres?, migrate init?, service containers
 - Build prep: copy protocols into each service; Dockerfile binary name
-- Env: explicitly enable modules (GRPC_ENABLED, HTTP_ENABLED, DATABASE_ENABLED, GRPC_CLIENT_ENABLED)
+- Env: explicitly enable modules (GRPC_ENABLED, HTTP_ENABLED, DATABASE_ENABLED, GRPC_CLIENTS_<NAME>_ADDRESS per peer)
 
 ## Integration Tests
 - Scenarios: happy path + error cases (list)
@@ -70,7 +70,7 @@ For each task: present → **request confirmation** → execute → show results
 - **HTTP handlers (go-swagger)**: Match generated signatures exactly (params + principal), and use only generated response constructors.
 - **Avoid concrete casts**: Keep dependencies as interfaces (e.g., grpcclient.IClient) to allow mocks; don’t cast to concrete modules in handlers.
 - **Swagger security**: If global jwt security is present, requests need Authorization. If you remove security to make endpoints public, regenerate code; handler signatures may drop `principal`, update handlers/tests accordingly, and delete stale `configure_api_*` before regen.
-- **Service registration & env**: Ensure gRPC service names match proto (case-sensitive) and set GRPC_ENABLED/HTTP_ENABLED/DATABASE_ENABLED/GRPC_CLIENT_ENABLED in compose.
+- **Service registration & env**: Ensure gRPC service names match proto (case-sensitive) and set GRPC_ENABLED/HTTP_ENABLED/DATABASE_ENABLED and GRPC_CLIENTS_<NAME>_ADDRESS in compose.
 - **Postgres robustness**: Tune the `database/sql` pool settings and avoid Bun `nullzero` on fields whose zero value is meaningful.
 - **Protocol/go_package alignment**: Set proto go_package to match module path to avoid go mod tidy issues; align gateway/backend contracts (no drift).
 - **Type conversions**:
@@ -80,7 +80,7 @@ For each task: present → **request confirmation** → execute → show results
 - **Docker prep**:
   - `cp -r protocols/ <service>/protocols/`
   - Dockerfile: copy protocols first; correct binary names
-  - Compose: explicitly enable modules (GRPC_ENABLED, HTTP_ENABLED, DATABASE_ENABLED, GRPC_CLIENT_ENABLED)
+  - Compose: explicitly enable modules (GRPC_ENABLED, HTTP_ENABLED, DATABASE_ENABLED, GRPC_CLIENTS_<NAME>_ADDRESS per peer)
 - **Migrations**: use migrate init container before service starts.
 
 ## Success Criteria

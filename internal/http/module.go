@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-openapi/loads"
 	"github.com/justinas/alice"
+	goredis "github.com/redis/go-redis/v9"
 
 	"microservice-template/config"
 	"microservice-template/internal/grpcclient"
@@ -39,10 +40,12 @@ type Module struct {
 	config      *config.HTTPConfig
 	service     service.IService
 	grpcClient  grpcclient.IClient
+	redis       goredis.UniversalClient // optional; nil when redis.enabled=false
 	healthCheck handlers.HealthChecker
 	api         *operations.MicroserviceTemplateAPIAPI
 	handler     http.Handler
 	auth        *auth.Auth
+	rateLimiter *middlewares.RateLimiter
 	server      *http.Server
 	listener    net.Listener
 	failed      chan error
@@ -50,13 +53,28 @@ type Module struct {
 	serving     atomic.Bool
 }
 
+// Option configures optional HTTP module dependencies.
+type Option func(*Module)
+
+// WithRedis injects an optional Redis client (nil = Redis not available).
+func WithRedis(client goredis.UniversalClient) Option {
+	return func(m *Module) {
+		m.redis = client
+	}
+}
+
 // NewModule creates a new HTTP module instance.
-func NewModule(cfg *config.HTTPConfig, svc service.IService, grpcClient grpcclient.IClient) *Module {
-	return &Module{
+// grpcClient may be nil; opts inject further optional dependencies (e.g. WithRedis).
+func NewModule(cfg *config.HTTPConfig, svc service.IService, grpcClient grpcclient.IClient, opts ...Option) *Module {
+	m := &Module{
 		config:     cfg,
 		service:    svc,
 		grpcClient: grpcClient,
 	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
 }
 
 // SetHealthChecker sets the function used by the health endpoints to report
@@ -151,7 +169,11 @@ func (m *Module) Stop(ctx context.Context) error {
 	return nil
 }
 
-// HealthCheck returns module health status.
+// HealthCheck returns module health status: whether the server is serving.
+//
+// It deliberately does not check the rate limiter's Redis: with fail_open a
+// Redis outage must not take the pods out of rotation, and readiness reflects
+// the pod's own state. Redis health is reported by the redis module.
 func (m *Module) HealthCheck(_ context.Context) error {
 	if !m.serving.Load() {
 		return errors.New("http server not serving")
@@ -188,9 +210,17 @@ func (m *Module) initAPI() error {
 
 	versionedHealth := path.Join("/", swaggerSpec.BasePath(), "health")
 
-	rateLimit, err := middlewares.RateLimit(m.config.RateLimit, HealthAliasPath, versionedHealth)
+	// Rate limiting: per client IP in the middleware chain (before auth) and
+	// per user ID after authentication (authorizer), see rateLimitAuthorizer.
+	rateLimiter, err := middlewares.NewRateLimiter(m.config.RateLimit, m.redis,
+		middlewares.WithRouteResolver(routeResolver(api.Context())))
 	if err != nil {
 		return fmt.Errorf("rate limit: %w", err)
+	}
+	m.rateLimiter = rateLimiter
+	if rateLimiter.Enabled() {
+		api.APIAuthorizer = rateLimitAuthorizer(api.APIAuthorizer, rateLimiter)
+		api.ServeError = serveErrorWithRetryAfter(api.ServeError)
 	}
 
 	// Build middleware chain
@@ -198,7 +228,7 @@ func (m *Module) initAPI() error {
 		middlewares.Recovery(),
 		middlewares.Logger(),
 		middlewares.Cors(m.config.CORS),
-		rateLimit,
+		rateLimiter.Middleware(HealthAliasPath, versionedHealth),
 		middlewares.PathAlias(HealthAliasPath, versionedHealth),
 	).Then(api.Serve(nil))
 	m.api = api

@@ -140,7 +140,7 @@ t := time.Unix(pb.CreatedAt, 0)
 
 **Module not enabled**
 - Cause: Defaults are disabled.
-- Fix: Set env vars explicitly (e.g., GRPC_ENABLED=true, DATABASE_ENABLED=true, HTTP_ENABLED=true, GRPC_CLIENT_ENABLED=true).
+- Fix: Set env vars explicitly (e.g., GRPC_ENABLED=true, DATABASE_ENABLED=true, HTTP_ENABLED=true, GRPC_CLIENTS_<NAME>_ADDRESS=host:port per peer).
 
 **Table does not exist**
 - Cause: Migrations not run.

@@ -8,11 +8,16 @@ import (
 	"syscall"
 	"time"
 
+	goredis "github.com/redis/go-redis/v9"
+
 	"microservice-template/config"
 	grpcmod "microservice-template/internal/grpc"
 	grpcclientmod "microservice-template/internal/grpcclient"
+	healthmod "microservice-template/internal/health"
 	httpmod "microservice-template/internal/http"
 	"microservice-template/internal/module"
+	natsmod "microservice-template/internal/nats"
+	redismod "microservice-template/internal/redis"
 	"microservice-template/internal/repository"
 	"microservice-template/internal/service"
 	wsmod "microservice-template/internal/websocket"
@@ -25,10 +30,17 @@ type App struct {
 	config  *config.Scheme
 	version *version.Version
 	modules *module.Manager
+	health  *healthmod.Module // nil unless the health port is enabled
 
 	// Services (exposed to transports like HTTP/gRPC)
 	// Will be nil if dependent modules (e.g., repository) are not enabled.
 	svc service.IService
+
+	// nats is the NATS JetStream module; nil when nats.enabled=false.
+	nats *natsmod.Module
+
+	// Named gRPC clients to peer services (empty when none is configured).
+	grpcClients *grpcclientmod.Clients
 }
 
 // NewApplication creates a new App instance.
@@ -65,6 +77,12 @@ func (app *App) Init() error {
 //
 //nolint:gocyclo // should decompose later
 func (app *App) registerModules() error {
+	// 0. Health port (optional): registered first so it starts first and stops
+	// last; /ready reports 503 as soon as shutdown begins.
+	if err := app.registerHealth(); err != nil {
+		return err
+	}
+
 	// 1. Infrastructure: Repository (database-backed) is optional
 	var repoModule *repository.Module
 	if app.config.Database != nil && app.config.Database.Enabled {
@@ -74,13 +92,21 @@ func (app *App) registerModules() error {
 		app.modules.Register(repoModule)
 	}
 
-	// 2. Infrastructure: gRPC Client for external services (optional)
-	var grpcClientModule *grpcclientmod.Module
-	if app.config.GRPCClient != nil && app.config.GRPCClient.Enabled {
-		logger.Log().Info("grpc_client enabled, registering grpc client module")
+	// 2. Infrastructure: named gRPC clients for peer services (optional),
+	// one module (connection + health check) per client.
+	if err := app.registerGRPCClients(); err != nil {
+		return err
+	}
 
-		grpcClientModule = grpcclientmod.NewModule(app.config.GRPCClient)
-		app.modules.Register(grpcClientModule)
+	// Infrastructure: NATS JetStream (optional)
+	if err := app.registerNATS(context.Background()); err != nil {
+		return err
+	}
+
+	// Infrastructure: Redis (optional); client is nil when disabled
+	redisClient, err := app.registerRedis()
+	if err != nil {
+		return err
 	}
 
 	// 3. Business logic: Service module is always registered; repository may be nil
@@ -93,7 +119,7 @@ func (app *App) registerModules() error {
 	if repoModule != nil {
 		repoProvider = repoModule
 	}
-	svcModule := service.NewModule(repoProvider)
+	svcModule := service.NewModule(repoProvider, service.WithRedis(redisClient))
 	app.modules.Register(svcModule)
 
 	// Initialize infrastructure and business logic modules first
@@ -104,9 +130,9 @@ func (app *App) registerModules() error {
 			return fmt.Errorf("init repository module: %w", err)
 		}
 	}
-	if grpcClientModule != nil {
-		if err := grpcClientModule.Init(ctx); err != nil {
-			return fmt.Errorf("init grpc client module: %w", err)
+	for _, clientModule := range app.grpcClients.Modules() {
+		if err := clientModule.Init(ctx); err != nil {
+			return fmt.Errorf("init grpc client %q: %w", clientModule.ClientName(), err)
 		}
 	}
 	if err := svcModule.Init(ctx); err != nil {
@@ -122,8 +148,15 @@ func (app *App) registerModules() error {
 	if app.config.HTTP != nil && app.config.HTTP.Enabled {
 		logger.Log().Info("http enabled, registering http module")
 
-		// Pass grpcClient to HTTP module (can be nil)
-		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, grpcClientModule)
+		// The example user handler uses the "users" client when it is configured.
+		// Pass a nil interface (not a typed nil) when it is not.
+		var usersClient grpcclientmod.IClient
+		if users, err := grpcclientmod.Client(app.grpcClients, grpcclientmod.UsersClientName,
+			grpcclientmod.NewUserClient); err == nil {
+			usersClient = users
+		}
+
+		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient, httpmod.WithRedis(redisClient))
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
 		app.modules.Register(httpModule)
 
@@ -163,6 +196,79 @@ func (app *App) registerModules() error {
 	return nil
 }
 
+// registerRedis registers and initializes the Redis module when enabled and
+// returns its client (nil when disabled).
+func (app *App) registerRedis() (goredis.UniversalClient, error) {
+	if app.config.Redis == nil || !app.config.Redis.Enabled {
+		return nil, nil
+	}
+
+	logger.Log().Info("redis enabled, registering redis module")
+
+	redisModule := redismod.NewModule(app.config.Redis)
+	app.modules.Register(redisModule)
+
+	if err := redisModule.Init(context.Background()); err != nil {
+		return nil, fmt.Errorf("init redis module: %w", err)
+	}
+	return redisModule.Client(), nil
+}
+
+// registerNATS registers and initializes the NATS JetStream module when enabled.
+// Pass app.nats to services/transports that publish, and register worker
+// handlers (app.nats.RegisterHandler) before Serve starts the modules.
+func (app *App) registerNATS(ctx context.Context) error {
+	if app.config.NATS == nil || !app.config.NATS.Enabled {
+		return nil
+	}
+	logger.Log().Info("nats enabled, registering nats module")
+
+	app.nats = natsmod.NewModule(app.config.NATS)
+	app.modules.Register(app.nats)
+	if err := app.nats.Init(ctx); err != nil {
+		return fmt.Errorf("init nats module: %w", err)
+	}
+	return nil
+}
+
+// registerGRPCClients creates and registers one module per enabled named gRPC
+// client (including the deprecated single grpc_client, as "users").
+func (app *App) registerGRPCClients() error {
+	cfgs, err := app.config.EnabledGRPCClients()
+	if err != nil {
+		return fmt.Errorf("grpc clients config: %w", err)
+	}
+	// Warn only when the legacy block is what the "users" client actually uses
+	// (it is ignored when grpc_clients.users is declared).
+	if legacy := app.config.GRPCClient; legacy != nil && cfgs[grpcclientmod.UsersClientName] == legacy {
+		logger.Log().Warnf("grpc_client.* is deprecated; configure grpc_clients.%s.* instead",
+			grpcclientmod.UsersClientName)
+	}
+
+	app.grpcClients = grpcclientmod.NewClients(cfgs)
+	for _, clientModule := range app.grpcClients.Modules() {
+		logger.Log().Infof("grpc client %q enabled, registering %s module",
+			clientModule.ClientName(), clientModule.Name())
+		app.modules.Register(clientModule)
+	}
+	return nil
+}
+
+// registerHealth registers and initializes the plaintext health port.
+func (app *App) registerHealth() error {
+	if app.config.Health == nil || !app.config.Health.Enabled {
+		return nil
+	}
+	logger.Log().Info("health enabled, registering health module")
+
+	app.health = healthmod.NewModule(app.config.Health, app.modules)
+	app.modules.Register(app.health)
+	if err := app.health.Init(context.Background()); err != nil {
+		return fmt.Errorf("init health module: %w", err)
+	}
+	return nil
+}
+
 // Serve starts all modules and blocks until a shutdown signal is received
 // (returns nil) or a module fails at runtime (returns the error, so the
 // process exits non-zero). The caller is responsible for calling Stop.
@@ -193,12 +299,25 @@ func (app *App) serve(ctx context.Context) error {
 
 // Stop gracefully shuts down all modules.
 func (app *App) Stop() error {
-	// Create context with timeout for graceful shutdown
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	// Fail readiness first, then (optionally) wait so the pod leaves the
+	// Service endpoints while its transports still serve. The delay is capped
+	// by health.MaxShutdownDelay and does not use the modules' stop budget.
+	app.modules.BeginShutdown()
+	if app.health != nil {
+		if delay := app.health.ShutdownDelay(); delay > 0 {
+			logger.Log().Infof("readiness off, waiting %s before stopping modules", delay)
+			time.Sleep(delay)
+		}
+	}
 
+	// The modules get their own 30s to stop, after the delay.
+	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	defer cancel()
 	return app.modules.StopAll(ctx)
 }
+
+// stopTimeout bounds StopAll during graceful shutdown.
+const stopTimeout = 30 * time.Second
 
 // Config returns the application configuration.
 func (app *App) Config() *config.Scheme {
@@ -215,10 +334,21 @@ func (app *App) Modules() *module.Manager {
 	return app.modules
 }
 
+// GRPCClients returns the named gRPC clients. Fetch a typed client with
+// grpcclient.Client(app.GRPCClients(), "<name>", <pb>.New<Service>Client).
+func (app *App) GRPCClients() *grpcclientmod.Clients {
+	return app.grpcClients
+}
+
 // Service returns the service instance.
 // Service is always registered; methods may fail if dependencies are unavailable.
 func (app *App) Service() service.IService {
 	return app.svc
+}
+
+// NATS returns the NATS JetStream module, or nil when it is disabled.
+func (app *App) NATS() *natsmod.Module {
+	return app.nats
 }
 
 // CreateAddr creates an address string from host and port.

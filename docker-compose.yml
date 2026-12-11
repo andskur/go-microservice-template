@@ -19,6 +19,17 @@ services:
       timeout: 3s
       retries: 30
 
+  redis:
+    image: redis:8.8.6-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   # Applies the migrations embedded in the service image (`<binary> migrate up`),
   # the same command the Argo CD PreSync Job runs.
   migrate:
@@ -35,6 +46,21 @@ services:
       DATABASE_NAME: microservice_template_dev
       DATABASE_SSL_MODE: disable
 
+  nats:
+    image: nats:2.15.3-alpine
+    restart: unless-stopped
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "4222:4222"   # client
+      - "8222:8222"   # monitoring
+    volumes:
+      - ./data/nats:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   app:
     build: .
     restart: unless-stopped
@@ -43,6 +69,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_started
     ports:
       - "8080:8080"   # HTTP REST API
       - "9090:9090"   # gRPC
@@ -63,3 +91,9 @@ services:
       GRPC_ENABLED: "true"
       GRPC_HOST: "0.0.0.0"
       GRPC_PORT: 9090
+      # Redis configuration (optional; set REDIS_ENABLED=true to use it)
+      REDIS_ENABLED: "false"
+      REDIS_ADDRESS: redis:6379
+      # NATS JetStream (optional; add `nats` to depends_on when enabling)
+      # NATS_ENABLED: "true"
+      # NATS_URL: nats://nats:4222

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	goredis "github.com/redis/go-redis/v9"
+
 	"microservice-template/internal/models"
 	"microservice-template/internal/repository"
 	"microservice-template/pkg/logger"
@@ -25,28 +27,42 @@ type IService interface {
 type Service struct {
 	repository repository.IRepository
 
+	// redis is an optional Redis client (nil when redis.enabled=false).
+	// Use it for caching, locks, etc.; always check for nil before use.
+	redis goredis.UniversalClient
+
 	// TODO: Add more dependencies as optional when implementing
 	// Example:
 	// sessions ISessions  // Session management (optional)
-	// cache    ICache     // Caching layer (optional)
-	// logger   ILogger    // Structured logging (optional)
+	// events   IEvents    // Event publishing (optional)
 	//
 	// All dependencies should be optional and service should
 	// gracefully handle their absence. Check for nil before using.
 }
 
+// Option configures optional Service dependencies.
+type Option func(*Service)
+
+// WithRedis injects an optional Redis client. A nil client means Redis is
+// not available and the service must work without it.
+func WithRedis(client goredis.UniversalClient) Option {
+	return func(s *Service) {
+		s.redis = client
+	}
+}
+
 // NewService creates a new service instance.
 // Dependencies:
 //   - repository: Required. Handles data persistence.
-//
-// Future dependencies (add as needed):
-//   - sessions: Optional. Session management for auth.
-//   - cache: Optional. Caching layer for performance.
-//   - events: Optional. Event publishing for async operations.
-func NewService(repository repository.IRepository) IService {
-	return &Service{
+//   - opts: Optional dependencies (e.g. WithRedis).
+func NewService(repository repository.IRepository, opts ...Option) IService {
+	s := &Service{
 		repository: repository,
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 // CreateUser creates a new user in the system.
@@ -77,7 +93,7 @@ func (s *Service) CreateUser(_ context.Context, user *models.User) error {
 }
 
 // GetUserByEmail retrieves a user by email address.
-// TODO: Implement caching when cache module is added.
+// TODO: Cache lookups in s.redis when it is set (see WithRedis).
 func (s *Service) GetUserByEmail(_ context.Context, email string) (*models.User, error) {
 	logger.Log().Infof("getting user by email: %s", email)
 
@@ -85,7 +101,7 @@ func (s *Service) GetUserByEmail(_ context.Context, email string) (*models.User,
 		return nil, fmt.Errorf("%w: email is required", ErrInvalidInput)
 	}
 
-	// TODO: Check cache first (when cache module is added)
+	// TODO: Check cache first (s.redis, when not nil)
 
 	if s.repository == nil {
 		return nil, fmt.Errorf("repository not available: %w", ErrRepositoryUnavailable)
@@ -100,7 +116,7 @@ func (s *Service) GetUserByEmail(_ context.Context, email string) (*models.User,
 		return nil, fmt.Errorf("get user by email: %w", err)
 	}
 
-	// TODO: Store in cache (when cache module is added)
+	// TODO: Store in cache (s.redis, when not nil)
 
 	return user, nil
 }
