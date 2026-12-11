@@ -610,10 +610,10 @@ Optional, off by default. When enabled, a separate server (not the public HTTP p
 ```bash
 export METRICS_ENABLED=true   # metrics.enabled  (default false)
 export METRICS_HOST=0.0.0.0   # metrics.host     (default 0.0.0.0)
-export METRICS_PORT=9100      # metrics.port     (default 9100; 0 = random free port)
+export METRICS_PORT=9464      # metrics.port     (default 9464; 0 = random free port)
 export METRICS_PATH=/metrics  # metrics.path     (default /metrics)
 make run
-curl http://localhost:9100/metrics
+curl http://localhost:9464/metrics
 ```
 
 Exposed metrics:

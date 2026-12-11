@@ -372,7 +372,7 @@ websocket:
 - Not part of the Kubernetes Service; only the kubelet talks to it. WebSocket defaults to 8082 so the two never clash.
 
 ### Metrics Module
-- Optional; enabled via `metrics.enabled=true` (`METRICS_ENABLED`); keys `metrics.host` (0.0.0.0), `metrics.port` (9100), `metrics.path` (/metrics).
+- Optional; enabled via `metrics.enabled=true` (`METRICS_ENABLED`); keys `metrics.host` (0.0.0.0), `metrics.port` (9464), `metrics.path` (/metrics).
 - Config struct: `config.MetricsConfig`; implementation in `internal/metrics/` (Init/Start/Stop/HealthCheck/Failed).
 - Own `net/http` server on its own port (never the public HTTP port); private `prometheus.NewRegistry()` (no global registry) with Go runtime + process collectors.
 - Registered first in `internal/application.go` (`registerMetrics`), so it stops last. `app.metrics` is nil when disabled and all its accessors are nil-safe.

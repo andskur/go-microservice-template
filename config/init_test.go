@@ -183,7 +183,7 @@ func TestDefaultsMetrics(t *testing.T) {
 	}{
 		{key: "metrics.enabled", want: false},
 		{key: "metrics.host", want: "0.0.0.0"},
-		{key: "metrics.port", want: 9100},
+		{key: "metrics.port", want: 9464},
 		{key: "metrics.path", want: "/metrics"},
 	}
 	for _, tt := range tests {

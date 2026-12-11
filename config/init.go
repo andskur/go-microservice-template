@@ -166,7 +166,7 @@ func setDefaults() {
 	// Metrics (Prometheus) module defaults; served on its own port
 	viper.SetDefault("metrics.enabled", false)
 	viper.SetDefault("metrics.host", "0.0.0.0")
-	viper.SetDefault("metrics.port", 9100)
+	viper.SetDefault("metrics.port", 9464)
 	viper.SetDefault("metrics.path", "/metrics")
 }
 

@@ -176,7 +176,7 @@ type WSLimitsConfig struct {
 type MetricsConfig struct {
 	Host    string `mapstructure:"host"`    // Listen host (e.g., "0.0.0.0")
 	Path    string `mapstructure:"path"`    // Scrape path (e.g., "/metrics")
-	Port    int    `mapstructure:"port"`    // Listen port (e.g., 9100; 0 = random free port)
+	Port    int    `mapstructure:"port"`    // Listen port (e.g., 9464; 0 = random free port)
 	Enabled bool   `mapstructure:"enabled"` // Enable metrics module and instrumentation
 }
 

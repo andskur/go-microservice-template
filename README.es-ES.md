@@ -479,7 +479,7 @@ Ver [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes)
 ### Métricas Prometheus
 
 Opcional y deshabilitado por defecto. Al habilitarlo, un servidor separado (no el puerto HTTP público) expone un registro
-Prometheus privado: `METRICS_ENABLED=true`, `METRICS_HOST` (por defecto `0.0.0.0`), `METRICS_PORT` (por defecto `9100`)
+Prometheus privado: `METRICS_ENABLED=true`, `METRICS_HOST` (por defecto `0.0.0.0`), `METRICS_PORT` (por defecto `9464`)
 y `METRICS_PATH` (por defecto `/metrics`). Incluye métricas de runtime de Go y del proceso, HTTP por plantilla de ruta
 (`http_requests_total`, `http_request_errors_total`, `http_request_duration_seconds`), gRPC por método (servidor y
 cliente, `grpc_server_*` / `grpc_client_*`, con `grpc_client="<nombre>"` en las del cliente) y estadísticas del pool de la base de datos (`go_sql_*{db_name="postgres"}`). Deshabilitado,

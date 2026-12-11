@@ -173,10 +173,10 @@ func TestModule_InitValidation(t *testing.T) {
 		name    string
 		wantErr bool
 	}{
-		{name: "valid", cfg: &config.MetricsConfig{Host: "127.0.0.1", Port: 9100, Path: "/metrics"}},
-		{name: "empty host", cfg: &config.MetricsConfig{Port: 9100, Path: "/metrics"}, wantErr: true},
+		{name: "valid", cfg: &config.MetricsConfig{Host: "127.0.0.1", Port: 9464, Path: "/metrics"}},
+		{name: "empty host", cfg: &config.MetricsConfig{Port: 9464, Path: "/metrics"}, wantErr: true},
 		{name: "bad port", cfg: &config.MetricsConfig{Host: "127.0.0.1", Port: 70000, Path: "/metrics"}, wantErr: true},
-		{name: "relative path", cfg: &config.MetricsConfig{Host: "127.0.0.1", Port: 9100, Path: "metrics"}, wantErr: true},
+		{name: "relative path", cfg: &config.MetricsConfig{Host: "127.0.0.1", Port: 9464, Path: "metrics"}, wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
