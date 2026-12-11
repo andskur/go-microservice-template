@@ -605,7 +605,7 @@ See [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes)
 
 Optional, off by default. When enabled, the Sentry module ([getsentry/sentry-go](https://github.com/getsentry/sentry-go)) reports:
 
-- panics recovered by the HTTP `Recovery` middleware and the gRPC recovery interceptor (tagged with `transport`, `http.method`/`http.path` or `grpc.method`);
+- panics recovered by the HTTP `Recovery` middleware and the gRPC recovery interceptor (tagged with `transport`, `http.method`/`http.path` or `grpc.method`; `http.path` is the matched swagger route template, e.g. `/api/v1/users/{id}`, never the raw path);
 - module failures: runtime failures of servers (`module.Failer`), `Start`/`Stop` errors and initialization errors.
 
 | Key | Env var | Default | Description |
@@ -614,14 +614,15 @@ Optional, off by default. When enabled, the Sentry module ([getsentry/sentry-go]
 | `sentry.dsn` | `SENTRY_DSN` | `""` | Project DSN (required when enabled) |
 | `sentry.environment` | `SENTRY_ENVIRONMENT` | `""` | Environment; empty = the top-level `env` (`prod` by default) |
 | `sentry.sample_rate` | `SENTRY_SAMPLE_RATE` | `1.0` | Error event sample rate, `(0, 1]` |
-| `sentry.traces_sample_rate` | `SENTRY_TRACES_SAMPLE_RATE` | `0` | Transaction sample rate; keep `0` (errors only; tracing belongs to OpenTelemetry) |
+| `sentry.traces_sample_rate` | `SENTRY_TRACES_SAMPLE_RATE` | `0` | Transaction sample rate; keep `0` (errors only; tracing belongs to OpenTelemetry). Transactions go through the same scrubber and filters |
 
 ```bash
 SENTRY_ENABLED=true SENTRY_DSN=https://<key>@<org>.ingest.sentry.io/<project> HTTP_ENABLED=true make run
 ```
 
 - **Release**: the version tag from `pkg/version` (ldflags, e.g. `v1.4.0`), i.e. the same `vX.Y.Z` the release workflow uses for the git tag and the image tag; builds without a tag report the commit SHA (or `v0.0.0` when built without `make`).
-- **Privacy**: the SDK's automatic data collection is disabled (`SendDefaultPII` off; no cookies, headers, bodies or query strings), and a `BeforeSend` hook strips them again and reduces the user to its ID. The only user context sent is the authenticated user's ID (HTTP).
+- **Privacy**: the SDK's automatic data collection is disabled (`SendDefaultPII` off; no cookies, headers, bodies or query strings), and the `BeforeSend`/`BeforeSendTransaction` hooks strip them again, drop URL userinfo and breadcrumbs (breadcrumbs are also disabled at the source) and reduce the user to its ID. The only user context sent is the authenticated user's ID (HTTP). A recovered panic is reported as is when it is an `error` or a `string`, and as its type only otherwise (e.g. `panic of type handlers.request`), so request structs are never dumped.
+- **Error messages are sent as they are.** The scrubber cannot tell which part of an error message is user input, so errors and panic strings must not contain personal data: wrap with IDs (`fmt.Errorf("get user %s: %w", userID, err)`), never with emails, names, free text or payloads. Where that cannot be avoided, redact in an event filter: `sentrymod.NewModule(cfg, env, release, sentrymod.WithEventFilter(fn))` (in `registerSentry`). Filters run after the built-in scrubber, on errors and transactions, and can rewrite the event or drop it (return `nil`).
 - **Shutdown**: the module is registered right after the health port, so it is stopped after every other module (only the health port stops later) and flushes buffered events within the shutdown timeout.
 - **Readiness**: its `HealthCheck` only checks that the client is initialized and never calls Sentry, so a Sentry outage never fails `/ready`.
 - Components depend on the small `reporter.ErrorReporter` interface (`internal/reporter`), not on Sentry; when Sentry is disabled a no-op reporter is used.

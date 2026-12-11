@@ -635,6 +635,9 @@ type ErrorReporter interface {
 
 - Accept it as an optional dependency (constructor or `SetErrorReporter` before `Init`) and wrap it with `reporter.OrNop(rep)` so a nil reporter (Sentry disabled) needs no checks.
 - Per-request data: `reporter.WithScope(ctx)` creates a mutable scope (the HTTP/gRPC recovery handlers do this); inner layers add `reporter.SetTag(ctx, k, v)` / `reporter.SetUserID(ctx, id)`. Send only opaque IDs, never emails, names, tokens or request bodies.
+- Error messages are sent as they are. Never build errors (or panic strings) from user input: `fmt.Errorf("place %s not found", place)` sends the place to Sentry; use IDs or sentinel errors instead (`fmt.Errorf("lookup %s: %w", requestID, ErrPlaceNotFound)`). Panic values other than `error`/`string` are reported by type only.
+- HTTP reports tag `http.path` with the matched swagger route template (`/api/v1/users/{id}`), never the raw path. Prefer opaque IDs in path parameters anyway: the access log and other tools may still see the raw path.
+- Redaction hook: when a message cannot be kept clean, pass `sentrymod.WithEventFilter(fn)` to `sentrymod.NewModule` in `registerSentry` (`internal/application.go`). Filters run after the built-in scrubber, for errors and transactions, in order; return the (modified) event, or `nil` to drop it. The `hint.OriginalException` lets a filter match on sentinel errors with `errors.Is`.
 - The Sentry module's `HealthCheck` only checks that its client is initialized and never calls the Sentry API, so a Sentry outage never fails `/ready`.
 - Return errors as usual: the module manager already reports runtime failures (`module.Failer`), `Start`/`Stop` errors, and `App.Init` reports initialization errors.
 - Tests: use `reportertest.Recorder` to assert what was reported.

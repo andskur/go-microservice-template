@@ -64,11 +64,11 @@ func validConfig() *config.SentryConfig {
 }
 
 // newTestModule returns an initialized module using a fake transport.
-func newTestModule(t *testing.T, cfg *config.SentryConfig) (*Module, *fakeTransport) {
+func newTestModule(t *testing.T, cfg *config.SentryConfig, opts ...Option) (*Module, *fakeTransport) {
 	t.Helper()
 
 	transport := &fakeTransport{flushResult: true}
-	m := NewModule(cfg, "staging", "v1.2.3")
+	m := NewModule(cfg, "staging", "v1.2.3", opts...)
 	m.transport = transport
 
 	if err := m.Init(context.Background()); err != nil {
@@ -255,6 +255,9 @@ func TestScrubEvent(t *testing.T) {
 		User: sentrygo.User{ID: "id", Email: "a@b.c", Username: "a", Name: "A", IPAddress: "1.2.3.4"},
 	}
 
+	ev.Request.URL = "https://user:pass@svc/api?email=a@b.c#frag"
+	ev.Breadcrumbs = []*sentrygo.Breadcrumb{{Message: "log line with a@b.c"}}
+
 	got := scrubEvent(ev, nil)
 
 	want := sentrygo.Request{URL: "https://svc/api", Method: http.MethodGet}
@@ -264,6 +267,9 @@ func TestScrubEvent(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.User, sentrygo.User{ID: "id"}) {
 		t.Fatalf("user not reduced to id: %+v", got.User)
+	}
+	if got.Breadcrumbs != nil {
+		t.Fatalf("breadcrumbs not dropped: %+v", got.Breadcrumbs)
 	}
 	if scrubEvent(nil, nil) != nil {
 		t.Fatalf("expected nil for nil event")

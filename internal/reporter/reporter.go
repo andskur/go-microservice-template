@@ -15,10 +15,17 @@ import (
 
 // ErrorReporter reports errors and recovered panics to an external error
 // tracking service.
+//
+// Error messages and panic strings are sent as they are. They must not contain
+// personal data or user input (emails, names, free text, tokens): wrap with
+// IDs only, e.g. fmt.Errorf("get user %s: %w", userID, err), never with the
+// email or the request payload.
 type ErrorReporter interface {
-	// CaptureException reports an error. A nil error is ignored.
+	// CaptureException reports an error; its message is sent as is. A nil
+	// error is ignored.
 	CaptureException(ctx context.Context, err error)
-	// Recover reports a value recovered from a panic.
+	// Recover reports a value recovered from a panic. Errors and strings are
+	// sent as they are; other values are reported by their type only.
 	Recover(ctx context.Context, recovered any)
 }
 

@@ -379,7 +379,8 @@ websocket:
 - Abstraction: `internal/reporter.ErrorReporter` (`CaptureException(ctx, err)`, `Recover(ctx, recovered)`); `reporter.Nop`/`OrNop` when disabled. Never call the Sentry SDK directly from other packages.
 - Wiring: `module.Manager.SetErrorReporter` (runtime failures, Start/Stop errors), `http.Module.SetErrorReporter` (Recovery middleware), `grpc.Module.SetErrorReporter` (recovery interceptor); init errors captured in `App.Init`.
 - Request scope: recovery handlers attach `reporter.WithScope(ctx)`; inner layers add data with `reporter.SetUserID`/`reporter.SetTag` (HTTP sets the user ID from the JWT principal in `APIAuthorizer`). Only an opaque user ID, never email/name.
-- Privacy: SDK data collection disabled (`SendDefaultPII` off); `BeforeSend` drops request bodies, cookies, headers, query strings and reduces the user to its ID.
+- Privacy: SDK data collection disabled (`SendDefaultPII` off); `BeforeSend` and `BeforeSendTransaction` drop request bodies, cookies, headers, query strings, URL userinfo and breadcrumbs (also disabled via `BeforeBreadcrumb`) and reduce the user to its ID. `Recover` sends errors/strings as is and other panic values as their type only. `http.path` is the swagger route template (`reportedRoute` in `internal/http/module.go`). gRPC recovery returns a fixed `internal server error`.
+- Error messages and panic strings are sent as is: never put personal data or user input in them (wrap with IDs). Services redact via `sentrymod.WithEventFilter(fn)` options to `NewModule` in `registerSentry`; filters run after the scrubber and may rewrite or drop (return nil) events.
 - Testing: `internal/reporter/reportertest.Recorder` for components; `internal/sentry` tests use a fake `sentry.Transport`.
 
 ### Repository Layer with Bun

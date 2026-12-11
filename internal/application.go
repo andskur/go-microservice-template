@@ -297,6 +297,8 @@ func (app *App) registerSentry(ctx context.Context) error {
 
 	logger.Log().Info("sentry enabled, registering sentry module")
 
+	// Services add redaction filters here, e.g. sentrymod.WithEventFilter(redact):
+	// error messages and panic strings are sent as they are.
 	sentryModule := sentrymod.NewModule(app.config.Sentry, app.config.Env, app.version.Tag)
 	app.modules.Register(sentryModule)
 

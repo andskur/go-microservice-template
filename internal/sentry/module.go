@@ -19,6 +19,25 @@ import (
 	"microservice-template/pkg/logger"
 )
 
+// EventFilter inspects an event (error event or transaction) after the
+// built-in scrubber has run. It may modify the event and return it, or return
+// nil to drop it. Filters must be safe for concurrent use.
+type EventFilter func(event *sentrygo.Event, hint *sentrygo.EventHint) *sentrygo.Event
+
+// Option configures a Module.
+type Option func(*Module)
+
+// WithEventFilter adds a filter that runs after the built-in scrubber, in the
+// order the options are given. Services use it to redact or drop events that
+// could carry personal data, e.g. error messages built from user input.
+func WithEventFilter(filter EventFilter) Option {
+	return func(m *Module) {
+		if filter != nil {
+			m.filters = append(m.filters, filter)
+		}
+	}
+}
+
 // Module implements module.Module and reporter.ErrorReporter using Sentry.
 type Module struct {
 	config      *config.SentryConfig
@@ -26,6 +45,7 @@ type Module struct {
 	hub         atomic.Pointer[sentrygo.Hub] // set by Init, cleared by Stop; read concurrently
 	environment string
 	release     string
+	filters     []EventFilter // run after scrubEvent; fixed after NewModule
 }
 
 var _ reporter.ErrorReporter = (*Module)(nil)
@@ -33,17 +53,22 @@ var _ reporter.ErrorReporter = (*Module)(nil)
 // NewModule creates a Sentry module. environment is used when
 // cfg.Environment is empty; release should be the version tag (vX.Y.Z), the
 // same tag the release workflow uses for the git tag and the container image.
-func NewModule(cfg *config.SentryConfig, environment, release string) *Module {
+func NewModule(cfg *config.SentryConfig, environment, release string, opts ...Option) *Module {
 	env := environment
 	if cfg != nil && cfg.Environment != "" {
 		env = cfg.Environment
 	}
 
-	return &Module{
+	m := &Module{
 		config:      cfg,
 		environment: env,
 		release:     release,
 	}
+	for _, opt := range opts {
+		opt(m)
+	}
+
+	return m
 }
 
 // Name returns the module identifier.
@@ -74,9 +99,12 @@ func (m *Module) Init(_ context.Context) error {
 		// SendDefaultPII stays false (its zero value); DataCollection is its
 		// successor and is set explicitly so the SDK never collects user
 		// info, cookies, headers, bodies or query strings on its own.
-		DataCollection: noDataCollection(),
-		BeforeSend:     scrubEvent,
-		Transport:      m.transport,
+		DataCollection:        noDataCollection(),
+		BeforeSend:            m.beforeSend,
+		BeforeSendTransaction: m.beforeSend,
+		BeforeBreadcrumb:      dropBreadcrumb,
+		MaxBreadcrumbs:        -1, // negative = breadcrumbs disabled
+		Transport:             m.transport,
 	})
 	if err != nil {
 		return fmt.Errorf("create sentry client: %w", err)
@@ -125,7 +153,9 @@ func (m *Module) HealthCheck(_ context.Context) error {
 	return nil
 }
 
-// CaptureException implements reporter.ErrorReporter.
+// CaptureException implements reporter.ErrorReporter. The error message (and
+// the messages of wrapped errors) is sent as is: it must not contain personal
+// data. Use an event filter (WithEventFilter) to redact what cannot be avoided.
 func (m *Module) CaptureException(ctx context.Context, err error) {
 	if err == nil {
 		return
@@ -136,13 +166,42 @@ func (m *Module) CaptureException(ctx context.Context, err error) {
 }
 
 // Recover implements reporter.ErrorReporter.
+//
+// Errors and strings are reported as they are (their text must not contain
+// personal data). Any other panic value is reported by its type only, e.g.
+// "panic of type handlers.request": the SDK would otherwise dump the whole
+// value with %#v, including every field of a request struct.
 func (m *Module) Recover(ctx context.Context, recovered any) {
 	if recovered == nil {
 		return
 	}
 	if hub := m.eventHub(ctx); hub != nil {
-		hub.RecoverWithContext(ctx, recovered)
+		hub.RecoverWithContext(ctx, safePanicValue(recovered))
 	}
+}
+
+// safePanicValue keeps errors and strings and replaces any other value by a
+// description of its type.
+func safePanicValue(recovered any) any {
+	switch v := recovered.(type) {
+	case error, string:
+		return v
+	default:
+		return fmt.Sprintf("panic of type %T", v)
+	}
+}
+
+// beforeSend runs the built-in scrubber and then the service filters. A nil
+// result from any of them drops the event.
+func (m *Module) beforeSend(event *sentrygo.Event, hint *sentrygo.EventHint) *sentrygo.Event {
+	event = scrubEvent(event, hint)
+	for _, filter := range m.filters {
+		if event == nil {
+			return nil
+		}
+		event = filter(event, hint)
+	}
+	return event
 }
 
 // eventHub returns a hub clone carrying the request scope from ctx (user ID
