@@ -18,7 +18,9 @@ import (
 	"microservice-template/internal/module"
 	natsmod "microservice-template/internal/nats"
 	redismod "microservice-template/internal/redis"
+	"microservice-template/internal/reporter"
 	"microservice-template/internal/repository"
+	sentrymod "microservice-template/internal/sentry"
 	"microservice-template/internal/service"
 	wsmod "microservice-template/internal/websocket"
 	"microservice-template/pkg/logger"
@@ -41,6 +43,9 @@ type App struct {
 
 	// Named gRPC clients to peer services (empty when none is configured).
 	grpcClients *grpcclientmod.Clients
+
+	// reporter reports panics and module failures (nil when Sentry is disabled).
+	reporter reporter.ErrorReporter
 }
 
 // NewApplication creates a new App instance.
@@ -63,7 +68,9 @@ func (app *App) Init() error {
 	// Note: registerModules handles both registration and initialization
 	// in the correct order to ensure dependencies are available
 	if err := app.registerModules(); err != nil {
-		return fmt.Errorf("register modules: %w", err)
+		err = fmt.Errorf("register modules: %w", err)
+		reporter.OrNop(app.reporter).CaptureException(context.Background(), err)
+		return err
 	}
 
 	return nil
@@ -77,9 +84,18 @@ func (app *App) Init() error {
 //
 //nolint:gocyclo // should decompose later
 func (app *App) registerModules() error {
+	ctx := context.Background()
+
 	// 0. Health port (optional): registered first so it starts first and stops
 	// last; /ready reports 503 as soon as shutdown begins.
 	if err := app.registerHealth(); err != nil {
+		return err
+	}
+
+	// 0b. Error reporting next, so every later module can use the reporter.
+	// It stops after every module but the health port, so it flushes events
+	// reported while the other modules shut down.
+	if err := app.registerSentry(ctx); err != nil {
 		return err
 	}
 
@@ -124,7 +140,6 @@ func (app *App) registerModules() error {
 
 	// Initialize infrastructure and business logic modules first
 	// so we can retrieve the service instance for transport modules
-	ctx := context.Background()
 	if repoModule != nil {
 		if err := repoModule.Init(ctx); err != nil {
 			return fmt.Errorf("init repository module: %w", err)
@@ -158,6 +173,7 @@ func (app *App) registerModules() error {
 
 		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient, httpmod.WithRedis(redisClient))
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
+		httpModule.SetErrorReporter(app.reporter)
 		app.modules.Register(httpModule)
 
 		// Initialize HTTP module
@@ -171,6 +187,7 @@ func (app *App) registerModules() error {
 		logger.Log().Info("grpc enabled, registering grpc module")
 
 		grpcModule := grpcmod.NewModule(app.config.GRPC, app.svc)
+		grpcModule.SetErrorReporter(app.reporter)
 		app.modules.Register(grpcModule)
 
 		// Initialize gRPC module
@@ -224,6 +241,7 @@ func (app *App) registerNATS(ctx context.Context) error {
 	logger.Log().Info("nats enabled, registering nats module")
 
 	app.nats = natsmod.NewModule(app.config.NATS)
+	app.nats.SetErrorReporter(app.reporter)
 	app.modules.Register(app.nats)
 	if err := app.nats.Init(ctx); err != nil {
 		return fmt.Errorf("init nats module: %w", err)
@@ -266,6 +284,32 @@ func (app *App) registerHealth() error {
 	if err := app.health.Init(context.Background()); err != nil {
 		return fmt.Errorf("init health module: %w", err)
 	}
+	return nil
+}
+
+// registerSentry registers and initializes the optional Sentry module. It is
+// registered right after the health port, so it is stopped after every other
+// module and flushes events reported while they shut down. The release is the
+// version tag (vX.Y.Z).
+func (app *App) registerSentry(ctx context.Context) error {
+	if app.config.Sentry == nil || !app.config.Sentry.Enabled {
+		return nil
+	}
+
+	logger.Log().Info("sentry enabled, registering sentry module")
+
+	// Services add redaction filters here, e.g. sentrymod.WithEventFilter(redact):
+	// error messages and panic strings are sent as they are.
+	sentryModule := sentrymod.NewModule(app.config.Sentry, app.config.Env, app.version.Tag)
+	app.modules.Register(sentryModule)
+
+	if err := sentryModule.Init(ctx); err != nil {
+		return fmt.Errorf("init sentry module: %w", err)
+	}
+
+	app.reporter = sentryModule
+	app.modules.SetErrorReporter(sentryModule)
+
 	return nil
 }
 

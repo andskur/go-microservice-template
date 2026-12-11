@@ -16,7 +16,7 @@ func TestNewServer_ValidConfig(t *testing.T) {
 		MaxSendMsgSize:   1 << 20,
 		MaxRecvMsgSize:   1 << 20,
 		NumStreamWorkers: 0,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestNewServer_InvalidTimeout(t *testing.T) {
 		Host:    "127.0.0.1",
 		Port:    0,
 		Timeout: "not-a-duration",
-	})
+	}, nil)
 	if err == nil {
 		t.Fatalf("expected error for invalid timeout")
 	}
@@ -47,7 +47,7 @@ func TestNewServer_InvalidPort(t *testing.T) {
 		Host:    "127.0.0.1",
 		Port:    -1,
 		Timeout: "1s",
-	})
+	}, nil)
 	if err == nil {
 		t.Fatalf("expected error for invalid port")
 	}
@@ -60,7 +60,7 @@ func TestServer_RegisterHealthService(t *testing.T) {
 		Host:    "127.0.0.1",
 		Port:    0,
 		Timeout: "1s",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestServer_StreamWorkers(t *testing.T) {
 		NumStreamWorkers: 4,
 	}
 
-	srv, err := NewServer(cfg)
+	srv, err := NewServer(cfg, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestServer_StreamWorkers(t *testing.T) {
 func TestServer_IsRunningAndMarkRunning(t *testing.T) {
 	t.Parallel()
 
-	srv, err := NewServer(&config.GRPCConfig{Host: "127.0.0.1", Port: 0, Timeout: "1s"})
+	srv, err := NewServer(&config.GRPCConfig{Host: "127.0.0.1", Port: 0, Timeout: "1s"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestServer_IsRunningAndMarkRunning(t *testing.T) {
 func TestServer_GracefulStop_Idempotent(t *testing.T) {
 	t.Parallel()
 
-	srv, err := NewServer(&config.GRPCConfig{Host: "127.0.0.1", Port: 0, Timeout: "1s"})
+	srv, err := NewServer(&config.GRPCConfig{Host: "127.0.0.1", Port: 0, Timeout: "1s"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestServer_MessageSizeLimits(t *testing.T) {
 		Timeout:        "1s",
 		MaxSendMsgSize: 2 << 20,
 		MaxRecvMsgSize: 3 << 20,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestServer_MessageSizeLimits(t *testing.T) {
 func TestNewServer_KeepsAliveConfigValid(t *testing.T) {
 	t.Parallel()
 
-	srv, err := NewServer(&config.GRPCConfig{Host: "127.0.0.1", Port: 0, Timeout: "2s"})
+	srv, err := NewServer(&config.GRPCConfig{Host: "127.0.0.1", Port: 0, Timeout: "2s"}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

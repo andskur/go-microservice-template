@@ -50,7 +50,7 @@ func startTLSServer(t *testing.T) *tlsFixture {
 			RequireClientCert: true,
 			ReloadInterval:    "0s",
 		},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -204,7 +204,7 @@ func TestNewServer_TLSValidation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv, err := NewServer(&config.GRPCConfig{Host: "127.0.0.1", Port: 0, Timeout: "1s", TLS: tt.tls})
+			srv, err := NewServer(&config.GRPCConfig{Host: "127.0.0.1", Port: 0, Timeout: "1s", TLS: tt.tls}, nil)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}

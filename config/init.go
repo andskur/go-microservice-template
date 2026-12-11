@@ -162,6 +162,13 @@ func setDefaults() {
 	viper.SetDefault("nats.publish_retries", 3)
 	viper.SetDefault("nats.publish_retry_wait", "200ms")
 	viper.SetDefault("nats.nak_delay", "5s")
+
+	// Sentry module defaults (errors only; tracing is left to OpenTelemetry)
+	viper.SetDefault("sentry.enabled", false)
+	viper.SetDefault("sentry.dsn", "")
+	viper.SetDefault("sentry.environment", "") // empty = use `env`
+	viper.SetDefault("sentry.sample_rate", 1.0)
+	viper.SetDefault("sentry.traces_sample_rate", 0.0)
 }
 
 // RateLimitRoutes names the routes (swagger operationIds) whose
