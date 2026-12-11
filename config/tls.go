@@ -57,28 +57,62 @@ func setTLSDefaults(prefix string, defaults map[string]any) {
 	}
 }
 
-// CheckGRPCServerTLSKeys rejects keys under grpc.tls in the config file that
-// are not server TLS settings, such as a typo or the client-only server_name,
-// which would otherwise be ignored silently. Call it after the config file is
-// read. Env vars for unknown keys are not seen by viper, so they cannot be checked.
-func CheckGRPCServerTLSKeys() error {
-	prefix := grpcServerTLSKey + "."
-	for _, key := range viper.AllKeys() {
-		field, ok := strings.CutPrefix(key, prefix)
-		if !ok {
-			if key == grpcServerTLSKey {
-				return fmt.Errorf("config %s: must be a map of TLS settings", key)
+// tlsKeyScopes are the TLS blocks outside grpc_clients (whose tls.* keys are
+// checked by RegisterGRPCClients): config key, env prefix and allowed fields.
+var tlsKeyScopes = []struct {
+	fields    map[string]any
+	key       string
+	envPrefix string
+	what      string
+}{
+	{key: grpcServerTLSKey, envPrefix: "GRPC_TLS_", fields: grpcServerTLSDefaults, what: "gRPC server TLS"},
+	{key: "grpc_client.tls", envPrefix: "GRPC_CLIENT_TLS_", fields: clientTLSDefaults, what: "gRPC client TLS"},
+}
+
+// ValidateTLSKeys rejects unknown keys under grpc.tls and grpc_client.tls, in
+// the config file and in env (GRPC_TLS_*, GRPC_CLIENT_TLS_*), so a typo or a
+// field of the other side (server_name on the server, require_client_cert on
+// a client) is a startup error instead of being ignored silently. Viper does
+// not see env vars for unknown keys, so they are read from environ (usually
+// os.Environ()), as RegisterGRPCClients does. Call it after the config file is
+// read.
+func ValidateTLSKeys(environ []string) error {
+	for _, scope := range tlsKeyScopes {
+		fields := sortedFields(scope.fields)
+		prefix := scope.key + "."
+		for _, key := range viper.AllKeys() {
+			field, ok := strings.CutPrefix(key, prefix)
+			if !ok {
+				if key == scope.key {
+					return fmt.Errorf("config %s: must be a map of TLS settings", key)
+				}
+				continue
 			}
-			continue
+			if _, known := scope.fields[field]; !known {
+				return fmt.Errorf("config %s: unknown %s setting (fields: %s)", key, scope.what, strings.Join(fields, ", "))
+			}
 		}
-		if _, known := grpcServerTLSDefaults[field]; !known {
-			fields := make([]string, 0, len(grpcServerTLSDefaults))
-			for f := range grpcServerTLSDefaults {
-				fields = append(fields, f)
+
+		for _, kv := range environ {
+			key, _, _ := strings.Cut(kv, "=")
+			field, ok := strings.CutPrefix(key, scope.envPrefix)
+			if !ok {
+				continue
 			}
-			sort.Strings(fields)
-			return fmt.Errorf("config %s: unknown gRPC server TLS setting (fields: %s)", key, strings.Join(fields, ", "))
+			if _, known := scope.fields[strings.ToLower(field)]; !known {
+				return fmt.Errorf("env %s: unknown %s setting (want %s<FIELD>, FIELD one of %s)",
+					key, scope.what, scope.envPrefix, strings.ToUpper(strings.Join(fields, ", ")))
+			}
 		}
 	}
 	return nil
+}
+
+func sortedFields(m map[string]any) []string {
+	fields := make([]string, 0, len(m))
+	for f := range m {
+		fields = append(fields, f)
+	}
+	sort.Strings(fields)
+	return fields
 }

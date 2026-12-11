@@ -455,19 +455,34 @@ grpc_clients:
 	}
 }
 
-func TestCheckGRPCServerTLSKeys(t *testing.T) {
+func TestValidateTLSKeys(t *testing.T) {
 	tests := []struct {
-		name string
-		yaml string
-		want string
+		name    string
+		yaml    string
+		want    string
+		environ []string
 	}{
 		{name: "no tls block"},
-		{name: "valid keys", yaml: "grpc:\n  tls:\n    enabled: true\n    cert_file: a\n    key_file: b\n" +
+		{name: "valid server keys", yaml: "grpc:\n  tls:\n    enabled: true\n    cert_file: a\n    key_file: b\n" +
 			"    ca_file: c\n    require_client_cert: false\n    reload_interval: 0s\n"},
-		{name: "unknown key", yaml: "grpc:\n  tls:\n    enabled: true\n    cert_fle: a\n",
+		{name: "valid legacy client keys", yaml: "grpc_client:\n  tls:\n    enabled: true\n    server_name: x\n"},
+		{name: "valid env", environ: []string{
+			"GRPC_TLS_CA_FILE=/ca.pem", "GRPC_TLS_REQUIRE_CLIENT_CERT=true", "GRPC_CLIENT_TLS_SERVER_NAME=users",
+		}},
+		{name: "unknown server key", yaml: "grpc:\n  tls:\n    enabled: true\n    cert_fle: a\n",
 			want: "config grpc.tls.cert_fle: unknown gRPC server TLS setting"},
-		{name: "client-only server_name", yaml: "grpc:\n  tls:\n    server_name: x\n",
+		{name: "client-only server_name on the server", yaml: "grpc:\n  tls:\n    server_name: x\n",
 			want: "config grpc.tls.server_name: unknown gRPC server TLS setting"},
+		{name: "unknown legacy client key", yaml: "grpc_client:\n  tls:\n    bogus: x\n",
+			want: "config grpc_client.tls.bogus: unknown gRPC client TLS setting"},
+		{name: "server-only key on the legacy client", yaml: "grpc_client:\n  tls:\n    require_client_cert: true\n",
+			want: "config grpc_client.tls.require_client_cert: unknown gRPC client TLS setting"},
+		{name: "server env typo", environ: []string{"GRPC_TLS_CA_FILEE=/ca.pem"},
+			want: "env GRPC_TLS_CA_FILEE: unknown gRPC server TLS setting"},
+		{name: "server env with a client-only field", environ: []string{"GRPC_TLS_SERVER_NAME=svc"},
+			want: "env GRPC_TLS_SERVER_NAME: unknown gRPC server TLS setting"},
+		{name: "legacy client env typo", environ: []string{"GRPC_CLIENT_TLS_BOGUS=x"},
+			want: "env GRPC_CLIENT_TLS_BOGUS: unknown gRPC client TLS setting"},
 	}
 
 	for _, tt := range tests {
@@ -475,7 +490,7 @@ func TestCheckGRPCServerTLSKeys(t *testing.T) {
 			if _, err := loadScheme(t, tt.yaml, nil); err != nil {
 				t.Fatalf("loadScheme: %v", err)
 			}
-			err := CheckGRPCServerTLSKeys()
+			err := ValidateTLSKeys(tt.environ)
 			if tt.want == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)

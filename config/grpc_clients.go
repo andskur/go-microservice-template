@@ -89,7 +89,7 @@ var grpcClientEnvFields = func() []string {
 // is a client name that does not match ^[a-z][a-z0-9_]*$ or ends in
 // "_keep_alive" or "_tls": these are almost always typos that would otherwise
 // silently leave a setting at its default. Only grpc_clients (and, through
-// CheckGRPCServerTLSKeys, the grpc.tls block) is checked this strictly.
+// ValidateTLSKeys, the grpc.tls and grpc_client.tls blocks) is checked this strictly.
 func RegisterGRPCClients(environ []string) error {
 	names := make(map[string]struct{})
 
