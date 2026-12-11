@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-openapi/loads"
 	"github.com/justinas/alice"
+	goredis "github.com/redis/go-redis/v9"
 
 	"microservice-template/config"
 	"microservice-template/internal/grpcclient"
@@ -39,6 +40,7 @@ type Module struct {
 	config      *config.HTTPConfig
 	service     service.IService
 	grpcClient  grpcclient.IClient
+	redis       goredis.UniversalClient // optional; nil when redis.enabled=false
 	healthCheck handlers.HealthChecker
 	api         *operations.MicroserviceTemplateAPIAPI
 	handler     http.Handler
@@ -50,13 +52,28 @@ type Module struct {
 	serving     atomic.Bool
 }
 
+// Option configures optional HTTP module dependencies.
+type Option func(*Module)
+
+// WithRedis injects an optional Redis client (nil = Redis not available).
+func WithRedis(client goredis.UniversalClient) Option {
+	return func(m *Module) {
+		m.redis = client
+	}
+}
+
 // NewModule creates a new HTTP module instance.
-func NewModule(cfg *config.HTTPConfig, svc service.IService, grpcClient grpcclient.IClient) *Module {
-	return &Module{
+// grpcClient may be nil; opts inject further optional dependencies (e.g. WithRedis).
+func NewModule(cfg *config.HTTPConfig, svc service.IService, grpcClient grpcclient.IClient, opts ...Option) *Module {
+	m := &Module{
 		config:     cfg,
 		service:    svc,
 		grpcClient: grpcClient,
 	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
 }
 
 // SetHealthChecker sets the function used by the health endpoints to report

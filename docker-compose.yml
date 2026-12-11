@@ -11,6 +11,17 @@ services:
     volumes:
       - ./data/db/postgres:/var/lib/postgresql/data
 
+  redis:
+    image: redis:8.8.6-alpine
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   migrate:
     image: migrate/migrate:v4.20.1
     depends_on:
@@ -39,6 +50,7 @@ services:
     restart: unless-stopped
     depends_on:
       - postgres
+      - redis
     ports:
       - "8080:8080"   # HTTP REST API
       - "9090:9090"   # gRPC
@@ -59,6 +71,9 @@ services:
       GRPC_ENABLED: "true"
       GRPC_HOST: "0.0.0.0"
       GRPC_PORT: 9090
+      # Redis configuration (optional; set REDIS_ENABLED=true to use it)
+      REDIS_ENABLED: "false"
+      REDIS_ADDRESS: redis:6379
       # NATS JetStream (optional; add `nats` to depends_on when enabling)
       # NATS_ENABLED: "true"
       # NATS_URL: nats://nats:4222

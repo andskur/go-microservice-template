@@ -16,7 +16,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - After rename: verify with `go build ./... && go test -race ./...`, `docker build .`, `./<new-binary> --version`.
 - For cross-compilation, override `GOOS`/`GOARCH` on make invocations.
 - Optimize size with `-w -s`; avoid removing if debug symbols needed locally.
-- Local stack helpers: `make compose-up`, `make compose-down`, `make compose-restart` (Postgres + migrations).
+- Local stack helpers: `make compose-up`, `make compose-down`, `make compose-restart` (Postgres + migrations + Redis).
 
 ## Testing guidance
 - Place tests alongside code (`*_test.go`).
@@ -331,6 +331,18 @@ websocket:
 - Use `RegisterCustomHandler(msgType, handler)` for modular handler registration.
 - Access service layer via `h.service` for business logic in handlers.
 - See `docs/WEBSOCKET_GUIDE.md` for detailed patterns.
+
+### Redis Module
+- Optional; enabled via `redis.enabled=true`. Config: `config.RedisConfig` (`redis.*` keys: address, username, password, db,
+  pool_size, min_idle_conns, dial/read/write_timeout, tls.enabled, tls.ca_file, tls.server_name, require_on_start),
+  defaults in `config/init.go`.
+- Module: `internal/redis/` (go-redis v9). Init PINGs (fails startup if unreachable unless `require_on_start=false`);
+  HealthCheck fails only when not initialized/closed (no PING; readiness never reflects upstream health); `Ping(ctx)` for
+  diagnostics; Stop closes (idempotent, race-free via atomic pointer). `ContextTimeoutEnabled` so ctx deadlines bound I/O.
+- Registered by `app.registerRedis()` (infrastructure, before service); returns `redis.UniversalClient` or nil when disabled.
+- Injected via options: `service.WithRedis(client)`, `httpmod.WithRedis(client)`; always nil-check before use.
+- TLS always verifies the server certificate (system roots or `tls.ca_file`); no insecure-skip option.
+- Tests: `github.com/alicebob/miniredis/v2` (in-process); docker-compose has a `redis` service for local dev.
 
 ### NATS JetStream Module
 - Optional; enabled via `nats.enabled=true`. Config struct `config.NATSConfig` (`nats.*` keys), defaults in `config/init.go`.

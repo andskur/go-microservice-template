@@ -103,6 +103,22 @@ func setDefaults() {
 	viper.SetDefault("websocket.limits.max_connections", 0)          // 0 = unlimited
 	viper.SetDefault("websocket.limits.max_connections_per_room", 0) // 0 = unlimited
 
+	// Redis module defaults (plaintext localhost for local dev)
+	viper.SetDefault("redis.enabled", false)
+	viper.SetDefault("redis.address", "localhost:6379")
+	viper.SetDefault("redis.username", "")
+	viper.SetDefault("redis.password", "")
+	viper.SetDefault("redis.db", 0)
+	viper.SetDefault("redis.pool_size", 0) // 0 = go-redis default (10 per CPU)
+	viper.SetDefault("redis.min_idle_conns", 0)
+	viper.SetDefault("redis.dial_timeout", "5s")
+	viper.SetDefault("redis.read_timeout", "3s")
+	viper.SetDefault("redis.write_timeout", "3s")
+	viper.SetDefault("redis.tls.enabled", false)
+	viper.SetDefault("redis.tls.ca_file", "")
+	viper.SetDefault("redis.tls.server_name", "")
+	viper.SetDefault("redis.require_on_start", true) // false: start even if Redis is down (reconnects lazily)
+
 	// NATS JetStream module defaults
 	viper.SetDefault("nats.enabled", false)
 	viper.SetDefault("nats.url", "nats://localhost:4222")

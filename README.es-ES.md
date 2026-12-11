@@ -57,6 +57,7 @@ go-microservice-template/
 │   ├── health/                 # Puerto de salud en texto plano (sondas de Kubernetes)
 │   ├── http/                   # Módulo HTTP (manejadores, middleware, autenticación)
 │   ├── module/                 # Interfaz/gestor de módulos
+│   ├── redis/                  # Módulo cliente Redis (opcional)
 │   ├── repository/             # Módulo de repositorio (opcional)
 │   ├── service/                # Módulo de lógica de negocio
 │   └── models/                 # Modelos/enums de dominio
@@ -87,6 +88,7 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Servidor gRPC | Servidor API gRPC | `grpc` | ✅ Implementado (habilitado cuando `grpc.enabled` es true) |
 | Clientes gRPC | Clientes con nombre para llamar a servicios pares, un módulo por cliente | `grpc_clients.<nombre>` | ✅ Implementado (ninguno por defecto; un cliente se activa al definir su dirección) |
 | WebSocket | Servidor WebSocket con pub/sub y gestión de salas | `websocket` | ✅ Implementado (habilitado cuando `websocket.enabled` es true) |
+| Redis | Cliente Redis (go-redis v9) inyectado en servicio y HTTP | `redis` | ✅ Implementado (habilitado cuando `redis.enabled` es true) |
 | NATS JetStream | Trabajos y eventos: streams, publicador con reintentos, workers con consumidores pull durables | `nats` | ✅ Implementado (habilitado cuando `nats.enabled` es true) |
 | Puerto de salud | Sondas liveness/readiness en texto plano para Kubernetes | `health` | ✅ Implementado (habilitado cuando `health.enabled` es true) |
 
@@ -368,6 +370,19 @@ curl http://localhost:8082/health
 ```
 
 Para una guía detallada de desarrollo WebSocket, consulta [docs/WEBSOCKET_GUIDE.md](./docs/WEBSOCKET_GUIDE.md).
+
+### Configuración de Redis
+
+El módulo Redis (`internal/redis/`, go-redis v9) está deshabilitado por defecto (`REDIS_ENABLED=true` para activarlo).
+Hace PING en `Init` (por defecto el arranque falla si Redis no responde; `redis.require_on_start=false` permite arrancar
+y go-redis reconecta después) y cierra el pool en `Stop`. `HealthCheck` solo refleja el estado del propio módulo (falla
+antes de `Init` o tras `Stop`), así que una caída de Redis no devuelve 503 en `/health`; `Ping(ctx)` sirve para
+diagnóstico. Los plazos del contexto del llamador limitan cada comando (`ContextTimeoutEnabled`). El cliente se inyecta en los módulos de servicio (`service.WithRedis`) y HTTP
+(`http.WithRedis`); es `nil` cuando Redis está deshabilitado. `make compose-up` levanta también un contenedor Redis.
+Claves: `redis.address` (`localhost:6379`), `redis.username`, `redis.password`, `redis.db` (`0`), `redis.pool_size`
+(`0` = valor por defecto de go-redis), `redis.min_idle_conns` (`0`), `redis.dial_timeout` (`5s`), `redis.read_timeout`
+(`3s`), `redis.write_timeout` (`3s`), `redis.tls.enabled` (`false`), `redis.tls.ca_file`, `redis.tls.server_name`, `redis.require_on_start` (`true`).
+Las variables de entorno siguen el patrón `REDIS_TLS_CA_FILE`. Consulta la tabla completa en [README.md](./README.md#redis-setup).
 
 ### Configuración de NATS JetStream
 

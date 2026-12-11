@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"time"
 
+	goredis "github.com/redis/go-redis/v9"
+
 	"microservice-template/config"
 	grpcmod "microservice-template/internal/grpc"
 	grpcclientmod "microservice-template/internal/grpcclient"
@@ -15,6 +17,7 @@ import (
 	httpmod "microservice-template/internal/http"
 	"microservice-template/internal/module"
 	natsmod "microservice-template/internal/nats"
+	redismod "microservice-template/internal/redis"
 	"microservice-template/internal/repository"
 	"microservice-template/internal/service"
 	wsmod "microservice-template/internal/websocket"
@@ -100,6 +103,12 @@ func (app *App) registerModules() error {
 		return err
 	}
 
+	// Infrastructure: Redis (optional); client is nil when disabled
+	redisClient, err := app.registerRedis()
+	if err != nil {
+		return err
+	}
+
 	// 3. Business logic: Service module is always registered; repository may be nil
 	logger.Log().Info("registering service module")
 
@@ -110,7 +119,7 @@ func (app *App) registerModules() error {
 	if repoModule != nil {
 		repoProvider = repoModule
 	}
-	svcModule := service.NewModule(repoProvider)
+	svcModule := service.NewModule(repoProvider, service.WithRedis(redisClient))
 	app.modules.Register(svcModule)
 
 	// Initialize infrastructure and business logic modules first
@@ -147,7 +156,7 @@ func (app *App) registerModules() error {
 			usersClient = users
 		}
 
-		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient)
+		httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient, httpmod.WithRedis(redisClient))
 		httpModule.SetHealthChecker(app.modules.HealthCheckAll)
 		app.modules.Register(httpModule)
 
@@ -185,6 +194,24 @@ func (app *App) registerModules() error {
 
 	logger.Log().Infof("registered and initialized %d modules", app.modules.Count())
 	return nil
+}
+
+// registerRedis registers and initializes the Redis module when enabled and
+// returns its client (nil when disabled).
+func (app *App) registerRedis() (goredis.UniversalClient, error) {
+	if app.config.Redis == nil || !app.config.Redis.Enabled {
+		return nil, nil
+	}
+
+	logger.Log().Info("redis enabled, registering redis module")
+
+	redisModule := redismod.NewModule(app.config.Redis)
+	app.modules.Register(redisModule)
+
+	if err := redisModule.Init(context.Background()); err != nil {
+		return nil, fmt.Errorf("init redis module: %w", err)
+	}
+	return redisModule.Client(), nil
 }
 
 // registerNATS registers and initializes the NATS JetStream module when enabled.
