@@ -1,15 +1,29 @@
 // Package config defines application configuration defaults and schema.
 package config
 
+// TLSConfig holds TLS / mTLS settings shared by servers and clients.
+// Certificates and the CA bundle are reloaded from disk when they change.
+type TLSConfig struct {
+	CertFile       string `mapstructure:"cert_file"`       // PEM certificate chain (e.g. /etc/tls/tls.crt)
+	KeyFile        string `mapstructure:"key_file"`        // PEM private key (e.g. /etc/tls/tls.key)
+	CAFile         string `mapstructure:"ca_file"`         // PEM CA bundle to verify the peer (e.g. /etc/tls/ca.crt)
+	ServerName     string `mapstructure:"server_name"`     // Client only: expected server name (default: host of address)
+	ReloadInterval string `mapstructure:"reload_interval"` // Max interval between file checks (e.g. "30s"; "0s" = every handshake)
+	Enabled        bool   `mapstructure:"enabled"`         // Enable TLS (plaintext when false)
+	// RequireClientCert (server only) requires and verifies client certificates against CAFile (mTLS).
+	RequireClientCert bool `mapstructure:"require_client_cert"`
+}
+
 // GRPCConfig holds gRPC server settings.
 type GRPCConfig struct {
-	Host             string `mapstructure:"host"`
-	Timeout          string `mapstructure:"timeout"`
-	MaxSendMsgSize   int    `mapstructure:"max_send_msg_size"`
-	MaxRecvMsgSize   int    `mapstructure:"max_recv_msg_size"`
-	Port             int    `mapstructure:"port"`
-	NumStreamWorkers uint32 `mapstructure:"num_stream_workers"`
-	Enabled          bool   `mapstructure:"enabled"`
+	TLS              *TLSConfig `mapstructure:"tls"` // TLS / mTLS settings
+	Host             string     `mapstructure:"host"`
+	Timeout          string     `mapstructure:"timeout"`
+	MaxSendMsgSize   int        `mapstructure:"max_send_msg_size"`
+	MaxRecvMsgSize   int        `mapstructure:"max_recv_msg_size"`
+	Port             int        `mapstructure:"port"`
+	NumStreamWorkers uint32     `mapstructure:"num_stream_workers"`
+	Enabled          bool       `mapstructure:"enabled"`
 }
 
 // GRPCClientConfig holds the settings of one gRPC client (one outgoing
@@ -17,6 +31,7 @@ type GRPCConfig struct {
 // `grpc_clients.<name>.*`; the deprecated single client under `grpc_client.*`.
 type GRPCClientConfig struct {
 	KeepAlive *KeepAliveConfig `mapstructure:"keep_alive"` // Keep-alive settings
+	TLS       *TLSConfig       `mapstructure:"tls"`        // TLS / mTLS settings (plaintext by default)
 	Address   string           `mapstructure:"address"`    // Peer service address (e.g., "waitlist:9090")
 	Timeout   string           `mapstructure:"timeout"`    // Default per-call timeout (e.g., "30s")
 	// Enabled switches the client on. A named client is enabled by default once

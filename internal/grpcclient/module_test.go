@@ -131,6 +131,18 @@ func TestModule_InitConfigErrors(t *testing.T) {
 			name: "bad keep-alive timeout", want: "parse keep-alive timeout",
 			mutate: func(c *config.GRPCClientConfig) { c.KeepAlive.Timeout = "x" },
 		},
+		{
+			name: "missing tls CA file", want: "read CA file",
+			mutate: func(c *config.GRPCClientConfig) {
+				c.TLS = &config.TLSConfig{Enabled: true, CAFile: "/missing/ca.crt"}
+			},
+		},
+		{
+			name: "tls cert without key", want: "set together",
+			mutate: func(c *config.GRPCClientConfig) {
+				c.TLS = &config.TLSConfig{Enabled: true, CertFile: "/etc/tls/tls.crt"}
+			},
+		},
 	}
 
 	for _, tt := range tests {

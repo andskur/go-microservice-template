@@ -15,7 +15,6 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 
 	"microservice-template/config"
@@ -94,12 +93,17 @@ func (m *Module) Init(ctx context.Context) error {
 	return nil
 }
 
-// dialOptions builds the connection options from the client config.
+// dialOptions builds the connection options from the client config: transport
+// credentials (TLS per cfg.TLS with certificate reload, plaintext by default),
+// the default call timeout and keep-alive. Missing or invalid TLS files fail
+// here, so Init fails before the client is used.
 func dialOptions(cfg *config.GRPCClientConfig) ([]grpc.DialOption, error) {
-	opts := []grpc.DialOption{
-		// Plaintext. mTLS for clients is tracked separately (template issue #25).
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	creds, err := transportCredentials(cfg.TLS)
+	if err != nil {
+		return nil, err
 	}
+
+	opts := []grpc.DialOption{grpc.WithTransportCredentials(creds)}
 
 	if cfg.Timeout != "" {
 		timeout, err := time.ParseDuration(cfg.Timeout)
@@ -113,7 +117,6 @@ func dialOptions(cfg *config.GRPCClientConfig) ([]grpc.DialOption, error) {
 
 	if ka := cfg.KeepAlive; ka != nil {
 		kacp := keepalive.ClientParameters{PermitWithoutStream: ka.PermitWithoutStream}
-		var err error
 		if ka.Time != "" {
 			if kacp.Time, err = time.ParseDuration(ka.Time); err != nil {
 				return nil, fmt.Errorf("parse keep-alive time: %w", err)

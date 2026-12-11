@@ -269,7 +269,31 @@ grpc_clients:
 - `grpc_clients.<name>.keep_alive.timeout` - Keep-alive timeout (default: "1s")
 - `grpc_clients.<name>.keep_alive.permit_without_stream` - Send pings without streams (default: true)
 
-Client names are lowercase letters, digits and `_`, starting with a letter (`^[a-z][a-z0-9_]*$`) and not ending in `_keep_alive`, so they map to env names unambiguously. An unknown field stops startup with an error, both in env (e.g. a typo like `GRPC_CLIENTS_WAITLIST_ADDR`) and in the config file (e.g. `grpc_clients.waitlist.timout`). Connections are plaintext for now (mTLS: template issue #25). The health check reports a client as unhealthy only when it is not initialized or shut down, not while the peer is unreachable, so one peer being down does not take this service out of rotation; calls fail with `Unavailable` instead.
+Client names are lowercase letters, digits and `_`, starting with a letter (`^[a-z][a-z0-9_]*$`) and not ending in `_keep_alive` or `_tls`, so they map to env names unambiguously. An unknown field stops startup with an error, both in env (e.g. a typo like `GRPC_CLIENTS_WAITLIST_ADDR`) and in the config file (e.g. `grpc_clients.waitlist.timout`). Connections are plaintext unless `tls` is configured (below). The health check reports a client as unhealthy only when it is not initialized or shut down, not while the peer is unreachable, so one peer being down does not take this service out of rotation; calls fail with `Unavailable` instead.
+
+**TLS / mTLS (server and clients):**
+
+Plaintext is the default. The gRPC server (`grpc.tls`), each named client (`grpc_clients.<name>.tls`) and the
+deprecated single client (`grpc_client.tls`) accept the same block:
+
+- `tls.enabled` (default: false)
+- `tls.cert_file`, `tls.key_file` - PEM certificate and key (required for the server; client certificate for mTLS)
+- `tls.ca_file` - CA bundle to verify the peer (clients fall back to system roots when empty)
+- `tls.require_client_cert` - server only (default: true); requires `ca_file`
+- `tls.server_name` - clients only; expected server name (default: host of `address`)
+- `tls.reload_interval` - how often files are re-checked on handshake (default: "30s")
+
+```bash
+export GRPC_TLS_ENABLED=true
+export GRPC_TLS_CERT_FILE=/etc/tls/tls.crt GRPC_TLS_KEY_FILE=/etc/tls/tls.key GRPC_TLS_CA_FILE=/etc/tls/ca.crt
+export GRPC_CLIENTS_BILLING_TLS_ENABLED=true GRPC_CLIENTS_BILLING_TLS_CA_FILE=/etc/tls/ca.crt
+```
+
+Certificates and the CA bundle are reloaded from disk when they change (cert-manager rotation, secret
+symlink swaps), so new handshakes use them without a restart. TLS 1.2 is the minimum. Invalid settings and
+unknown keys (e.g. `server_name` under `grpc.tls`, `require_client_cert` on a client) fail at startup.
+With mTLS on, Kubernetes cannot probe the gRPC port: probe the plaintext health port (`/health`, `/ready`)
+instead. See [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
 
 **Using a client:**
 ```go

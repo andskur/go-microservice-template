@@ -24,10 +24,11 @@ const (
 // (`grpc_clients.<name>.address` <-> `GRPC_CLIENTS_<NAME>_ADDRESS`).
 var grpcClientNameRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
-// grpcClientReservedSuffix is rejected at the end of a client name: with it,
-// `GRPC_CLIENTS_<NAME>_TIMEOUT` would be read as the keep_alive.timeout of a
-// client without the suffix, so the client could not be set from env.
-const grpcClientReservedSuffix = "_keep_alive"
+// grpcClientReservedSuffixes are rejected at the end of a client name: with
+// one, `GRPC_CLIENTS_<NAME>_TIMEOUT` would be read as the keep_alive.timeout of
+// a client without the suffix (and `GRPC_CLIENTS_<NAME>_ENABLED` as its
+// tls.enabled), so the client could not be set from env.
+var grpcClientReservedSuffixes = []string{"_keep_alive", "_tls"}
 
 // validateGRPCClientName checks that name can be used in both the config file
 // and env.
@@ -35,23 +36,31 @@ func validateGRPCClientName(name string) error {
 	if !grpcClientNameRe.MatchString(name) {
 		return fmt.Errorf("grpc client name %q: must match %s", name, grpcClientNameRe)
 	}
-	if strings.HasSuffix(name, grpcClientReservedSuffix) {
-		return fmt.Errorf("grpc client name %q: must not end in %q (ambiguous in env)",
-			name, grpcClientReservedSuffix)
+	for _, suffix := range grpcClientReservedSuffixes {
+		if strings.HasSuffix(name, suffix) {
+			return fmt.Errorf("grpc client name %q: must not end in %q (ambiguous in env)", name, suffix)
+		}
 	}
 	return nil
 }
 
 // grpcClientDefaults are applied to every declared named client. The keys are
 // the client's fields; together they are every key RegisterGRPCClients knows.
-var grpcClientDefaults = map[string]any{
-	"enabled":                          true,
-	"address":                          "",
-	"timeout":                          "30s",
-	"keep_alive.time":                  "10s",
-	"keep_alive.timeout":               "1s",
-	"keep_alive.permit_without_stream": true,
-}
+// The tls.* fields come from grpcClientTLSDefaults.
+var grpcClientDefaults = func() map[string]any {
+	defaults := map[string]any{
+		"enabled":                          true,
+		"address":                          "",
+		"timeout":                          "30s",
+		"keep_alive.time":                  "10s",
+		"keep_alive.timeout":               "1s",
+		"keep_alive.permit_without_stream": true,
+	}
+	for field, value := range grpcClientTLSDefaults {
+		defaults["tls."+field] = value
+	}
+	return defaults
+}()
 
 // grpcClientEnvFields maps env suffixes to client fields, longest suffix first
 // so that `_KEEP_ALIVE_TIMEOUT` wins over `_TIMEOUT`.
@@ -83,7 +92,7 @@ var grpcClientEnvFields = func() []string {
 // An unknown field, in the config file (`grpc_clients.<name>.<field>`) or in
 // env (a GRPC_CLIENTS_ var without a known field suffix), is an error, and so
 // is a client name that does not match ^[a-z][a-z0-9_]*$ or ends in
-// "_keep_alive": these are almost always typos that would otherwise silently
+// "_keep_alive" or "_tls": these are almost always typos that would otherwise silently
 // leave a setting at its default. Only grpc_clients is checked this strictly.
 func RegisterGRPCClients(environ []string) error {
 	names := make(map[string]struct{})

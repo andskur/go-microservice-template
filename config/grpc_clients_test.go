@@ -29,6 +29,9 @@ func loadScheme(t *testing.T, yaml string, environ []string) (*Scheme, error) {
 	if err := RegisterGRPCClients(environ); err != nil {
 		return nil, err
 	}
+	if err := ValidateTLSKeys(environ); err != nil {
+		return nil, err
+	}
 
 	cfg := &Scheme{}
 	if err := viper.Unmarshal(cfg); err != nil {
@@ -193,9 +196,34 @@ func TestRegisterGRPCClients_Errors(t *testing.T) {
 			want: "config grpc_clients.waitlist.keep_alive.tme: unknown gRPC client setting",
 		},
 		{
-			name: "file unsupported block",
-			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    tls:\n      enabled: true\n",
-			want: "unknown gRPC client setting",
+			name: "file tls field typo",
+			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    tls:\n      bogus: true\n",
+			want: "config grpc_clients.waitlist.tls.bogus: unknown gRPC client setting",
+		},
+		{
+			name: "file server-only tls field on a client",
+			yaml: "grpc_clients:\n  waitlist:\n    address: x:1\n    tls:\n      require_client_cert: true\n",
+			want: "config grpc_clients.waitlist.tls.require_client_cert: unknown gRPC client setting",
+		},
+		{
+			name:    "env tls field typo",
+			environ: []string{"GRPC_CLIENTS_WAITLIST_TLS_BOGUS=true"},
+			want:    "env GRPC_CLIENTS_WAITLIST_TLS_BOGUS: unknown gRPC client setting",
+		},
+		{
+			name:    "env server-only tls field on a client",
+			environ: []string{"GRPC_CLIENTS_WAITLIST_TLS_REQUIRE_CLIENT_CERT=true"},
+			want:    "unknown gRPC client setting",
+		},
+		{
+			name:    "env name ending in _tls",
+			environ: []string{"GRPC_CLIENTS_PEER_TLS_ADDRESS=x:1"},
+			want:    "must not end in",
+		},
+		{
+			name: "file name ending in _tls",
+			yaml: "grpc_clients:\n  peer_tls:\n    address: x:1\n",
+			want: "must not end in",
 		},
 		{
 			name: "file client without a map",
@@ -232,6 +260,11 @@ func TestGRPCClientNameFromEnv(t *testing.T) {
 		{"WAITLIST_KEEP_ALIVE_TIMEOUT", "waitlist", true},
 		{"WAITLIST_KEEP_ALIVE_PERMIT_WITHOUT_STREAM", "waitlist", true},
 		{"USER_PROFILE_ADDRESS", "user_profile", true},
+		{"WAITLIST_TLS_ENABLED", "waitlist", true},
+		{"WAITLIST_TLS_CERT_FILE", "waitlist", true},
+		{"WAITLIST_TLS_SERVER_NAME", "waitlist", true},
+		{"WAITLIST_TLS_RELOAD_INTERVAL", "waitlist", true},
+		{"WAITLIST_TLS_BOGUS", "", false},
 		{"ADDRESS", "", false},
 		{"WAITLIST_PORT", "", false},
 		{"", "", false},
@@ -313,6 +346,13 @@ func TestEnabledGRPCClients(t *testing.T) {
 			name: "name ending in _keep_alive",
 			scheme: &Scheme{GRPCClients: map[string]*GRPCClientConfig{
 				"peer_keep_alive": {Enabled: true, Address: "peer:9090"},
+			}},
+			wantErr: "must not end in",
+		},
+		{
+			name: "name ending in _tls",
+			scheme: &Scheme{GRPCClients: map[string]*GRPCClientConfig{
+				"peer_tls": {Enabled: true, Address: "peer:9090"},
 			}},
 			wantErr: "must not end in",
 		},

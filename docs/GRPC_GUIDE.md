@@ -127,10 +127,81 @@ export GRPC_CLIENTS_ORACLE_ADDRESS=oracle:9090
 waitlist, err := grpcclient.Client(app.GRPCClients(), "waitlist", waitlistv1.NewWaitlistServiceClient)
 ```
 
-Each client is its own module (`grpc-client:<name>`) with its own health check. See the gRPC Client Module Pattern in [MODULE_DEVELOPMENT.md](./MODULE_DEVELOPMENT.md#grpc-client-module-pattern) and the README for all options.
+Each client is its own module (`grpc-client:<name>`) with its own health check. Clients can use TLS / mTLS (`grpc_clients.<name>.tls.*`, see [TLS and mTLS](#tls-and-mtls)). See the gRPC Client Module Pattern in [MODULE_DEVELOPMENT.md](./MODULE_DEVELOPMENT.md#grpc-client-module-pattern) and the README for all options.
+
+## TLS and mTLS
+
+TLS is optional for the server and for every client; plaintext stays the default for local development.
+The same `tls` block is used by the server (`grpc.tls`), every named client (`grpc_clients.<name>.tls`) and
+the deprecated single client (`grpc_client.tls`, which becomes the `users` named client):
+
+| Key | Default | Applies to | Meaning |
+|-----|---------|------------|---------|
+| `tls.enabled` | `false` | all | Turn TLS on |
+| `tls.cert_file` | `""` | all | PEM certificate chain (required for the server; client certificate for mTLS) |
+| `tls.key_file` | `""` | all | PEM private key (set together with `cert_file`) |
+| `tls.ca_file` | `""` | all | CA bundle to verify the peer. Server: verifies client certs. Client: verifies the server (system roots when empty) |
+| `tls.require_client_cert` | `true` | server only | Require and verify client certificates (mTLS); needs `ca_file`. When false, a client cert is verified only if sent and `ca_file` is set |
+| `tls.server_name` | `""` | clients only | Expected server name (defaults to the host of `address`) |
+| `tls.reload_interval` | `30s` | all | How often files are re-checked on handshake (`0s` = every handshake) |
+
+```yaml
+grpc:
+  enabled: true
+  tls:
+    enabled: true
+    cert_file: /etc/tls/tls.crt   # cert-manager secret mount
+    key_file: /etc/tls/tls.key
+    ca_file: /etc/tls/ca.crt
+    require_client_cert: true
+
+grpc_clients:
+  billing:
+    address: billing:9090
+    tls:
+      enabled: true
+      cert_file: /etc/tls/tls.crt
+      key_file: /etc/tls/tls.key
+      ca_file: /etc/tls/ca.crt
+```
+
+Env: `GRPC_TLS_ENABLED`, `GRPC_TLS_CERT_FILE`, ..., `GRPC_CLIENTS_<NAME>_TLS_ENABLED`,
+`GRPC_CLIENTS_<NAME>_TLS_CA_FILE`, `GRPC_CLIENTS_<NAME>_TLS_SERVER_NAME`, ..., `GRPC_CLIENT_TLS_*` (legacy).
+
+Behavior:
+- Minimum TLS 1.2; TLS 1.3 is negotiated whenever both sides support it.
+- Unknown keys are startup errors: a typo under `grpc.tls`, `grpc_client.tls` or `grpc_clients.<name>.tls`
+  (file or env), `server_name` on the server and `require_client_cert` on a client. Client names must not end
+  in `_tls` (ambiguous in env).
+- Settings are validated at Init: TLS enabled with missing or unreadable files, a cert without its key, or
+  `require_client_cert` without `ca_file` fails startup, before the port is bound / the client is used.
+- Client TLS lives in the named client's dial options (`dialOptions` in `internal/grpcclient/module.go`,
+  credentials in `credentials.go`), so every `grpc_clients.<name>` and the legacy `grpc_client` (as `users`)
+  use it. `pkg/userservice.New` (not used by the app) dials plaintext unless you pass
+  `grpc.WithTransportCredentials(...)` in its `opts`.
+- **Certificate reload without restart.** `pkg/tlsreload` re-reads the certificate, key and CA bundle at most
+  once per `reload_interval`, on handshake, and swaps them in when their content changed. This covers
+  short-lived cert-manager certificates and Kubernetes secret mounts (updated by a symlink swap). The server
+  uses `GetConfigForClient`, so each new handshake gets the current certificate and client CA pool. Clients
+  build their TLS config per handshake (current client certificate and root CAs). Existing connections keep
+  their certificate until they reconnect. The key pair and the CA bundle are reloaded independently; a broken
+  intermediate state, such as a new cert with the old key, keeps the previous key pair and logs a warning.
+- `pkg/tlsreload` and `internal/tlsconfig` do not depend on gRPC; reuse them for other transports
+  (`Reloader.ServerConfig(clientAuth, "h2", "http/1.1")` for HTTPS, tracked in issue #53).
+
+**Kubernetes probes with mTLS.** With `grpc.tls.enabled=true` the gRPC port only accepts TLS and, by default,
+requires a client certificate, so the kubelet's built-in `grpc:` probe (always plaintext) fails and the pod
+restarts. Probe the plaintext health port instead (`health.enabled=true`, `HEALTH_PORT`, default 8081;
+template PR #52): liveness `httpGet /health`, readiness `httpGet /ready` on that port. It is not behind TLS
+and is not exposed in the Service.
+
+Probe a TLS server by hand:
+```bash
+grpcurl -cacert ca.crt -cert tls.crt -key tls.key localhost:9090 list
+```
 
 ## Production Notes
 - Keep health checks fast (<2s).
 - Adjust keep-alives and message sizes via config if needed.
-- Enable TLS/mTLS by extending `GRPCConfig` (not included by default).
+- Enable TLS/mTLS with `grpc.tls.*` and the clients' `tls.*` keys (see [TLS and mTLS](#tls-and-mtls)); plaintext is the default. With mTLS on, probe the plaintext health port, not the gRPC port.
 - For metrics/tracing, add interceptors later (kept minimal here).

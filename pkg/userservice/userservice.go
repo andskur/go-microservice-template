@@ -54,13 +54,20 @@ func NewFromConn(conn grpc.ClientConnInterface, timeout time.Duration) IUserServ
 }
 
 // New creates a new user service client that dials and owns its connection.
-func New(address string, timeout time.Duration, kacp keepalive.ClientParameters) (IUserServiceClient, error) {
+// The connection is plaintext unless opts set transport credentials (e.g.
+// grpc.WithTransportCredentials with TLS); opts are applied after the defaults.
+// The application does not use New: the `users` named client (also what the
+// legacy `grpc_client` maps to) owns its connection, including TLS, and builds
+// this client with NewFromConn.
+func New(
+	address string, timeout time.Duration, kacp keepalive.ClientParameters, opts ...grpc.DialOption,
+) (IUserServiceClient, error) {
 	c := &Client{
 		addr:    address,
 		timeout: timeout,
 	}
 
-	if err := c.initConn(kacp); err != nil {
+	if err := c.initConn(kacp, opts...); err != nil {
 		return nil, fmt.Errorf("init connection: %w", err)
 	}
 
@@ -68,13 +75,15 @@ func New(address string, timeout time.Duration, kacp keepalive.ClientParameters)
 	return c, nil
 }
 
-// initConn initializes the gRPC connection.
-func (c *Client) initConn(kacp keepalive.ClientParameters) error {
-	conn, err := grpc.NewClient(
-		c.addr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()), // TODO: Add TLS support via config
+// initConn initializes the gRPC connection. Later options override earlier
+// ones, so opts can replace the default plaintext credentials.
+func (c *Client) initConn(kacp keepalive.ClientParameters, opts ...grpc.DialOption) error {
+	dialOpts := append([]grpc.DialOption{
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithKeepaliveParams(kacp),
-	)
+	}, opts...)
+
+	conn, err := grpc.NewClient(c.addr, dialOpts...)
 	if err != nil {
 		return fmt.Errorf("dial %s: %w", c.addr, err)
 	}

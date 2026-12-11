@@ -240,3 +240,14 @@ func TestInitializeConfig_RejectsUnknownGRPCClientEnv(t *testing.T) {
 		t.Fatal("expected an error for a misspelled GRPC_CLIENTS_* variable")
 	}
 }
+
+func TestInitializeConfig_RejectsUnknownTLSEnv(t *testing.T) {
+	resetViper(t)
+	t.Cleanup(func() { resetViper(t) })
+
+	t.Setenv("GRPC_TLS_SERVER_NAME", "svc")
+
+	if err := initializeConfig(newTestCmd(), &config.Scheme{}); err == nil {
+		t.Fatal("expected an error for a client-only TLS field on the gRPC server")
+	}
+}
