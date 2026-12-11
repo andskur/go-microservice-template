@@ -262,10 +262,19 @@ func (m *Module) Stop(ctx context.Context) error {
 	return nil
 }
 
-// HealthCheck reports whether the metrics server is serving.
+// HealthCheck reports whether the metrics server is serving. It checks only
+// this module's own listener, never the scraper.
 func (m *Module) HealthCheck(_ context.Context) error {
 	if !m.serving.Load() {
 		return errors.New("metrics server not serving")
 	}
 	return nil
+}
+
+// ReadinessExempt keeps a stopped metrics server from failing /ready on the
+// health port (see health.ReadinessExempter): the pod still serves traffic
+// without its scrape endpoint. The status still shows in the /ready body, and
+// a serve error stops the app through Failed.
+func (m *Module) ReadinessExempt() bool {
+	return true
 }

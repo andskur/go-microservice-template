@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"microservice-template/config"
+	"microservice-template/internal/health"
 )
 
 func newTestModule(t *testing.T, cfg *config.MetricsConfig) *Module {
@@ -270,5 +271,14 @@ func TestModule_StartFailsOnBusyPort(t *testing.T) {
 	if err := second.Start(ctx); err == nil {
 		_ = second.Stop(ctx)
 		t.Fatal("Start on a busy port should fail")
+	}
+}
+
+func TestModule_ReadinessExempt(t *testing.T) {
+	// Satisfies the health port's opt-out, so a stopped scrape server is
+	// reported in /ready without failing it.
+	var exempter health.ReadinessExempter = newTestModule(t, &config.MetricsConfig{})
+	if !exempter.ReadinessExempt() {
+		t.Error("metrics module must be readiness-exempt")
 	}
 }

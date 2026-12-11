@@ -173,22 +173,45 @@ func checkScalarDefaults(t *testing.T, prefix string, typ reflect.Type) {
 
 func TestDefaultsMetrics(t *testing.T) {
 	t.Cleanup(func() { viper.Reset() })
-	viper.Reset()
 
-	setDefaults()
-
-	tests := []struct {
-		want any
-		key  string
-	}{
-		{key: "metrics.enabled", want: false},
-		{key: "metrics.host", want: "0.0.0.0"},
-		{key: "metrics.port", want: 9464},
-		{key: "metrics.path", want: "/metrics"},
+	cfg := loadFromEnv(t)
+	if cfg.Metrics == nil {
+		t.Fatal("expected metrics config from defaults")
 	}
-	for _, tt := range tests {
-		if got := viper.Get(tt.key); got != tt.want {
-			t.Errorf("%s: expected %v, got %v", tt.key, tt.want, got)
+	if cfg.Metrics.Enabled {
+		t.Error("metrics must be off by default")
+	}
+	if cfg.Metrics.Host != "0.0.0.0" {
+		t.Errorf("metrics host default: got %q, want 0.0.0.0", cfg.Metrics.Host)
+	}
+	if cfg.Metrics.Port != 9464 {
+		t.Errorf("metrics port default: got %d, want 9464", cfg.Metrics.Port)
+	}
+	if cfg.Metrics.Path != "/metrics" {
+		t.Errorf("metrics path default: got %q, want /metrics", cfg.Metrics.Path)
+	}
+}
+
+// Every listener must have its own default port, so enabling any set of
+// modules never fails with "address already in use".
+func TestDefaultPortsDistinct(t *testing.T) {
+	t.Cleanup(func() { viper.Reset() })
+
+	cfg := loadFromEnv(t)
+	seen := map[int]string{}
+	for _, l := range []struct {
+		name string
+		port int
+	}{
+		{"http", cfg.HTTP.Port},
+		{"grpc", cfg.GRPC.Port},
+		{"websocket", cfg.WebSocket.Port},
+		{"health", cfg.Health.Port},
+		{"metrics", cfg.Metrics.Port},
+	} {
+		if other, ok := seen[l.port]; ok {
+			t.Errorf("%s and %s both default to port %d", l.name, other, l.port)
 		}
+		seen[l.port] = l.name
 	}
 }

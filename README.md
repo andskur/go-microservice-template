@@ -626,6 +626,9 @@ Exposed metrics:
 - DB pool (when `database.enabled`): `go_sql_*{db_name="postgres"}` from client_golang's standard `sql.DBStats` collector
   (max/open/in-use/idle connections, wait count and duration, connections closed by idle/lifetime limits).
 
+The metrics port (9464) is separate from the [health port](#health-port-kubernetes-probes) (8081). With both enabled,
+`/ready` lists `metrics` but doesn't fail when only the metrics server is down (it is readiness-exempt).
+
 When disabled, no server is started and all instrumentation is a no-op passthrough. Modules with their own metrics
 (e.g. a message consumer) register collectors on `metrics.Module.Registerer()` (nil when disabled); see
 [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#metrics).

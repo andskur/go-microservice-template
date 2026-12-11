@@ -484,7 +484,9 @@ y `METRICS_PATH` (por defecto `/metrics`). Incluye métricas de runtime de Go y 
 (`http_requests_total`, `http_request_errors_total`, `http_request_duration_seconds`), gRPC por método (servidor y
 cliente, `grpc_server_*` / `grpc_client_*`, con `grpc_client="<nombre>"` en las del cliente) y estadísticas del pool de la base de datos (`go_sql_*{db_name="postgres"}`). Deshabilitado,
 no se inicia ningún servidor y la instrumentación no hace nada. Otros módulos pueden registrar sus propios collectors en
-`metrics.Module.Registerer()` (nil si está deshabilitado).
+`metrics.Module.Registerer()` (nil si está deshabilitado). El puerto de métricas (9464) es distinto del puerto de salud
+(8081); con ambos habilitados, `/ready` incluye `metrics` pero no falla si solo cae el servidor de métricas (está exento
+de readiness).
 
 ### Agregar módulos personalizados
 

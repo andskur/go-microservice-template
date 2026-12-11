@@ -60,15 +60,7 @@ func TestApp_HTTPHealthReflectsModules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.config.HTTP = &config.HTTPConfig{
-		Enabled:   true,
-		Host:      "127.0.0.1",
-		Port:      0,
-		Timeout:   "5s",
-		MockAuth:  true,
-		CORS:      &config.CORSConfig{Enabled: false},
-		RateLimit: &config.RateLimitConfig{Enabled: false},
-	}
+	app.config.HTTP = localHTTPConfig()
 	if err := app.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -82,23 +74,11 @@ func TestApp_HTTPHealthReflectsModules(t *testing.T) {
 		_ = app.Stop()
 	})
 
-	var httpModule *httpmod.Module
-	deadline := time.Now().Add(5 * time.Second)
-	for httpModule == nil || httpModule.Addr() == nil {
-		if time.Now().After(deadline) {
-			t.Fatal("http module did not start")
-		}
-		for _, m := range app.modules.List() {
-			if hm, ok := m.(*httpmod.Module); ok {
-				httpModule = hm
-			}
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	httpAddr := waitForAddr(t, app, httpAddrOf)
 
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
 	status := func(path string) int {
-		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+httpModule.Addr().String()+path, nil)
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+httpAddr.String()+path, nil)
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
@@ -133,15 +113,7 @@ func TestApp_MetricsInstrumentHTTPRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.config.Metrics = &config.MetricsConfig{Enabled: true, Host: "127.0.0.1", Port: 0, Path: "/metrics"}
-	app.config.HTTP = &config.HTTPConfig{
-		Enabled:   true,
-		Host:      "127.0.0.1",
-		Port:      0,
-		Timeout:   "5s",
-		MockAuth:  true,
-		CORS:      &config.CORSConfig{Enabled: false},
-		RateLimit: &config.RateLimitConfig{Enabled: false},
-	}
+	app.config.HTTP = localHTTPConfig()
 	if err := app.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -155,18 +127,8 @@ func TestApp_MetricsInstrumentHTTPRoutes(t *testing.T) {
 		_ = app.Stop()
 	})
 
-	httpAddr := waitForAddr(t, app, func(m module.Module) net.Addr {
-		if hm, ok := m.(*httpmod.Module); ok {
-			return hm.Addr()
-		}
-		return nil
-	})
-	metricsAddr := waitForAddr(t, app, func(m module.Module) net.Addr {
-		if mm, ok := m.(*metrics.Module); ok {
-			return mm.Addr()
-		}
-		return nil
-	})
+	httpAddr := waitForAddr(t, app, httpAddrOf)
+	metricsAddr := waitForAddr(t, app, metricsAddrOf)
 
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
 	get := func(url string) string {
@@ -205,18 +167,47 @@ func TestApp_MetricsInstrumentHTTPRoutes(t *testing.T) {
 	}
 }
 
+// localHTTPConfig is an HTTP module config on a random local port with auth
+// mocked and CORS/rate limiting off.
+func localHTTPConfig() *config.HTTPConfig {
+	return &config.HTTPConfig{
+		Enabled:   true,
+		Host:      "127.0.0.1",
+		Port:      0,
+		Timeout:   "5s",
+		MockAuth:  true,
+		CORS:      &config.CORSConfig{Enabled: false},
+		RateLimit: &config.RateLimitConfig{Enabled: false},
+	}
+}
+
+// httpAddrOf returns the listen address of the HTTP module (nil for others).
+func httpAddrOf(m module.Module) net.Addr {
+	if hm, ok := m.(*httpmod.Module); ok {
+		return hm.Addr()
+	}
+	return nil
+}
+
+// metricsAddrOf returns the listen address of the metrics module (nil for others).
+func metricsAddrOf(m module.Module) net.Addr {
+	if mm, ok := m.(*metrics.Module); ok {
+		return mm.Addr()
+	}
+	return nil
+}
+
 // waitForAddr polls the registered modules until addrOf returns a listen address.
 func waitForAddr(t *testing.T, app *App, addrOf func(module.Module) net.Addr) net.Addr {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	var addr net.Addr
+	waitFor(t, "module listening", func() bool {
 		for _, m := range app.modules.List() {
-			if addr := addrOf(m); addr != nil {
-				return addr
+			if addr = addrOf(m); addr != nil {
+				return true
 			}
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("module did not start listening")
-	return nil
+		return false
+	})
+	return addr
 }

@@ -624,8 +624,12 @@ spec:
 ## Metrics
 
 The optional metrics module (`internal/metrics`, `metrics.enabled`) owns a private Prometheus registry and is
-registered first. In `internal/application.go`, `app.metrics` is a `*metrics.Module` that is **nil when disabled**;
+registered right after the health module, before everything else. In `internal/application.go`, `app.metrics` is a `*metrics.Module` that is **nil when disabled**;
 all of its accessors are nil-safe, so wiring never needs an `if`.
+
+It listens on its own port (`metrics.port`, default 9464, never the health port 8081). Its `HealthCheck` reports only
+whether its own listener is serving, and it implements `health.ReadinessExempter`: a stopped scrape server shows as
+`failing_exempt` in `/ready` but doesn't take the pod out of the Service. A serve error still stops the app.
 
 To export metrics from your own module (e.g. NATS consumer stats), take a `prometheus.Registerer` and register your
 collectors on it, doing nothing when it is nil:

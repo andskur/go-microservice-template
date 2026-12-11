@@ -375,7 +375,8 @@ websocket:
 - Optional; enabled via `metrics.enabled=true` (`METRICS_ENABLED`); keys `metrics.host` (0.0.0.0), `metrics.port` (9464), `metrics.path` (/metrics).
 - Config struct: `config.MetricsConfig`; implementation in `internal/metrics/` (Init/Start/Stop/HealthCheck/Failed).
 - Own `net/http` server on its own port (never the public HTTP port); private `prometheus.NewRegistry()` (no global registry) with Go runtime + process collectors.
-- Registered first in `internal/application.go` (`registerMetrics`), so it stops last. `app.metrics` is nil when disabled and all its accessors are nil-safe.
+- Registered right after the health module in `internal/application.go` (`registerMetrics`), before everything else, so it stops just before the health port. `app.metrics` is nil when disabled and all its accessors are nil-safe.
+- Port 9464 by default (distinct from health 8081, HTTP 8080, WebSocket 8082, gRPC 9090; `config` tests enforce distinct defaults). `HealthCheck` = own listener serving; the module is `ReadinessExempt`, so a stopped scrape server shows as `failing_exempt` in `/ready` without failing it (serve errors still stop the app via `Failed()`).
 - HTTP: `middlewares.Metrics(app.metrics.HTTP(), routeTemplate)` outermost in the chain; labels `method`, `route` (swagger template, `/health` alias, or `unmatched`), `code`. Never label with raw paths/IDs.
 - gRPC: `grpcprom` (go-grpc-middleware/providers/prometheus) interceptors; inject with `grpcModule.SetMetrics(...)` / `clientModule.SetMetrics(app.metrics.GRPCClient(name))` before Init (every named client, label `grpc_client=<name>`). Nil = no interceptors.
 - DB pool: `app.metrics.RegisterDBStats("postgres", repoModule.SQLDB())` after the repository Init registers client_golang's `collectors.NewDBStatsCollector` (`go_sql_*{db_name="postgres"}` from `sql.DBStats`). The label is a fixed name; never the DSN, host or credentials.
