@@ -4,15 +4,17 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"microservice-template/pkg/logger"
 )
 
 // Manager orchestrates the lifecycle of registered modules.
 type Manager struct {
-	fatal   chan error
-	modules []Module
-	mu      sync.RWMutex
+	fatal    chan error
+	modules  []Module
+	mu       sync.RWMutex
+	stopping atomic.Bool
 }
 
 // NewManager creates a new module manager.
@@ -89,10 +91,25 @@ func (m *Manager) StartAll(ctx context.Context) error {
 	return nil
 }
 
+// BeginShutdown marks the application as shutting down, before any module is
+// stopped. Readiness probes (see the health module) report 503 from here on,
+// so the pod leaves the Service endpoints while its transports still serve.
+// StopAll calls it too; calling it more than once is safe.
+func (m *Manager) BeginShutdown() {
+	m.stopping.Store(true)
+}
+
+// Stopping reports whether shutdown has begun (BeginShutdown or StopAll).
+func (m *Manager) Stopping() bool {
+	return m.stopping.Load()
+}
+
 // StopAll stops all registered modules in reverse registration order.
 // All modules will be stopped even if some fail - errors are logged but don't stop the process.
 // This ensures proper cleanup sequence.
 func (m *Manager) StopAll(ctx context.Context) error {
+	m.BeginShutdown()
+
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 

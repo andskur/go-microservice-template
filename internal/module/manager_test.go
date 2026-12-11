@@ -325,3 +325,46 @@ func TestManager_NoFatalOnCleanStop(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+// stoppingProbe records whether the manager was already stopping when its
+// Stop ran.
+type stoppingProbe struct {
+	manager *Manager
+	mockModule
+	stoppingAtStop bool
+}
+
+func (m *stoppingProbe) Stop(ctx context.Context) error {
+	m.stoppingAtStop = m.manager.Stopping()
+	return m.mockModule.Stop(ctx)
+}
+
+func TestManager_StoppingIsSetBeforeModulesStop(t *testing.T) {
+	manager := NewManager()
+	probe := &stoppingProbe{mockModule: mockModule{name: "probe"}, manager: manager}
+	manager.Register(probe)
+
+	if manager.Stopping() {
+		t.Fatal("a new manager must not report stopping")
+	}
+
+	if err := manager.StopAll(context.Background()); err != nil {
+		t.Fatalf("StopAll: %v", err)
+	}
+	if !probe.stoppingAtStop {
+		t.Error("Stopping() must be true before the first module stops")
+	}
+	if !manager.Stopping() {
+		t.Error("Stopping() must stay true after StopAll")
+	}
+}
+
+func TestManager_BeginShutdown(t *testing.T) {
+	manager := NewManager()
+	manager.BeginShutdown()
+	manager.BeginShutdown() // idempotent
+
+	if !manager.Stopping() {
+		t.Error("expected Stopping() after BeginShutdown")
+	}
+}

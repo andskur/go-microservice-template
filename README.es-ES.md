@@ -54,6 +54,7 @@ go-microservice-template/
 ├── internal/
 │   ├── application.go          # Conexión de App + registro de módulos
 │   ├── grpc/                   # Módulo gRPC (servidor, interceptores)
+│   ├── health/                 # Puerto de salud en texto plano (sondas de Kubernetes)
 │   ├── http/                   # Módulo HTTP (manejadores, middleware, autenticación)
 │   ├── module/                 # Interfaz/gestor de módulos
 │   ├── repository/             # Módulo de repositorio (opcional)
@@ -86,6 +87,7 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Servidor gRPC | Servidor API gRPC | `grpc` | ✅ Implementado (habilitado cuando `grpc.enabled` es true) |
 | Cliente gRPC | Cliente de servicio externo para comunicación entre microservicios | `grpc_client` | ✅ Implementado (habilitado cuando `grpc_client.enabled` es true) |
 | WebSocket | Servidor WebSocket con pub/sub y gestión de salas | `websocket` | ✅ Implementado (habilitado cuando `websocket.enabled` es true) |
+| Puerto de salud | Sondas liveness/readiness en texto plano para Kubernetes | `health` | ✅ Implementado (habilitado cuando `health.enabled` es true) |
 
 ### Habilitar módulos
 
@@ -352,6 +354,43 @@ curl http://localhost:8081/health
 ```
 
 Para una guía detallada de desarrollo WebSocket, consulta [docs/WEBSOCKET_GUIDE.md](./docs/WEBSOCKET_GUIDE.md).
+
+### Puerto de salud (sondas de Kubernetes)
+
+Un pequeño servidor HTTP en texto plano solo para las sondas liveness y readiness del kubelet. Tiene su propio `http.Server`, separado del módulo HTTP de la API, así que las sondas siguen funcionando cuando gRPC y la API HTTP usan mTLS (el kubelet no presenta certificado de cliente). No sirve nada más: **no pongas este puerto en el Service de Kubernetes.**
+
+```bash
+export HEALTH_ENABLED=true
+export HEALTH_PORT=8081       # predeterminado
+make run
+
+curl -i http://localhost:8081/health   # liveness
+curl -i http://localhost:8081/ready    # readiness
+```
+
+| Endpoint | 200 cuando | 503 cuando |
+|----------|------------|------------|
+| `GET /health` (liveness) | el proceso está en marcha | empezó el apagado |
+| `GET /ready` (readiness) | el `HealthCheck` de cada módulo pasa | un módulo falla, o empezó el apagado |
+
+El cuerpo es un JSON pequeño con el estado de cada módulo y sin detalles de errores (esos van al log).
+
+Readiness refleja **el estado del propio pod**, nunca la salud de los servicios externos: el cliente gRPC informa sano salvo que esté cerrado, así que la caída de un par no saca de rotación a quienes lo llaman. Un módulo cuya caída no debe fallar `/ready` (p. ej. Redis detrás de un rate limiter fail-open) puede implementar `ReadinessExempter` o listarse en `health.readiness_exempt`: su estado aparece como `failing_exempt`, pero `/ready` sigue en 200.
+
+El módulo de salud se registra primero: **arranca el primero y se detiene el último**. Al apagar, `/ready` pasa a 503 antes de detener cualquier otro módulo; con `health.shutdown_delay`, la app espera ese tiempo (con los transportes aún sirviendo) para que el pod salga de los endpoints del Service antes de cerrar sus listeners.
+
+**Opciones de configuración:**
+- `health.enabled` / `HEALTH_ENABLED` - Habilitar el puerto de salud (predeterminado: false)
+- `health.host` / `HEALTH_HOST` - Dirección de escucha (predeterminado: 0.0.0.0)
+- `health.port` / `HEALTH_PORT` - Puerto (predeterminado: 8081)
+- `health.shutdown_delay` / `HEALTH_SHUTDOWN_DELAY` - Tiempo que `/ready` devuelve 503 antes de detener los módulos (predeterminado: 0s; p. ej. `5s`)
+- `health.readiness_exempt` / `HEALTH_READINESS_EXEMPT` - Módulos cuya caída no falla `/ready` (predeterminado: ninguno; en env como lista con comas: `redis,nats`)
+
+Los timeouts del servidor son cortos (2s para leer, 5s para escribir, 2s para todos los chequeos), así que usa `timeoutSeconds` de 3 o más en las sondas.
+
+> El módulo WebSocket también usa el puerto 8081 por defecto. Si habilitas ambos, mueve uno (p. ej. `WEBSOCKET_PORT=8082`).
+
+Ver [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) para un ejemplo de sondas.
 
 ### Agregar módulos personalizados
 

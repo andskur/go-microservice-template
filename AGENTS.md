@@ -99,7 +99,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Module dependencies: use constructor injection (type-safe, explicit); allow nil for optional deps and handle gracefully.
 - Keep modules focused and single-purpose; make Init() idempotent.
 - Use goroutines in Start() for background work; respect context timeout in Stop().
-- HealthCheck() must be fast (< 2s); log all lifecycle events.
+- HealthCheck() must be fast (< 2s); log all lifecycle events. It feeds the readiness probe (`/ready` on the health port), so check only this pod's own resources.
 - Models live in `internal/models` and stay pure (no DB hooks/tags) when DB is not in use; when database is enabled with go-pg, models include go-pg struct tags and hooks for UUID/status/timestamps.
 - See `docs/MODULE_DEVELOPMENT.md` for detailed guide.
 
@@ -331,6 +331,14 @@ websocket:
 - Use `RegisterCustomHandler(msgType, handler)` for modular handler registration.
 - Access service layer via `h.service` for business logic in handlers.
 - See `docs/WEBSOCKET_GUIDE.md` for detailed patterns.
+
+### Health Port (Kubernetes probes)
+- Module: `internal/health/`; own plaintext `http.Server`, separate from the HTTP API module (which may use mTLS). Off by default: `health.enabled` / `HEALTH_ENABLED`, `health.port` / `HEALTH_PORT` (8081), `health.host`, `health.shutdown_delay`, `health.readiness_exempt`.
+- `GET /health` (liveness): 200 unless shutdown has begun. `GET /ready` (readiness): 200 only when every registered module's `HealthCheck` passes; 503 once `module.Manager.BeginShutdown()` runs (App.Stop calls it before stopping anything).
+- Registered first in `registerModules()` so it starts first and stops last. Don't register modules before it.
+- Readiness = the pod's own state. Never make a module's `HealthCheck` depend on a peer service (gRPC clients report healthy unless shut down). For a dependency whose outage the pod tolerates (fail-open cache), implement `ReadinessExempter` (`ReadinessExempt() bool`) or list the module in `health.readiness_exempt`.
+- JSON bodies hold per-module status only; never put error text or secrets in them.
+- Not part of the Kubernetes Service; only the kubelet talks to it. WebSocket also defaults to 8081, so change one port when both are on.
 
 ### Repository Layer with go-pg
 - Repository module wraps `*pg.DB` connection and implements `IRepository` interface.
