@@ -15,8 +15,10 @@ import (
 	"strings"
 )
 
-// DefaultHeader is the client IP header set by Alibaba Cloud CDN.
-const DefaultHeader = "Ali-Cdn-Real-Ip"
+// AlibabaCDNHeader is the client IP header set by Alibaba Cloud CDN. It is not
+// a default: set it explicitly (http.rate_limit.client_ip_header) only when
+// the trusted proxy overwrites it, or clients could pick their own IP.
+const AlibabaCDNHeader = "Ali-Cdn-Real-Ip"
 
 // Config configures a Resolver.
 type Config struct {

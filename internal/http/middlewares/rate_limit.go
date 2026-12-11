@@ -172,6 +172,13 @@ func NewRateLimiter(cfg *config.RateLimitConfig, client goredis.UniversalClient,
 	if err != nil {
 		return nil, fmt.Errorf("rate_limit: %w", err)
 	}
+	// Since X-Forwarded-For became opt-in, trusted_proxies alone no longer
+	// changes the key; fail instead of keying every client on the proxy IP.
+	if len(cfg.TrustedProxies) > 0 && strings.TrimSpace(cfg.ClientIPHeader) == "" && !cfg.TrustForwardedFor {
+		return nil, errors.New("rate_limit.trusted_proxies is set, but neither client_ip_header nor " +
+			"trust_forwarded_for is: every client behind the proxy would share one bucket " +
+			"(set trust_forwarded_for: true to read X-Forwarded-For, or client_ip_header)")
+	}
 
 	rl := &RateLimiter{
 		ip:       ip,

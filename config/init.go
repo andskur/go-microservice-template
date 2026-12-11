@@ -72,10 +72,10 @@ func setDefaults() {
 	viper.SetDefault("http.rate_limit.burst", 20)
 	viper.SetDefault("http.rate_limit.idle_ttl", "5m")
 	viper.SetDefault("http.rate_limit.trusted_proxies", []string{})
-	viper.SetDefault("http.rate_limit.backend", "memory")                   // memory | redis (redis requires redis.enabled)
-	viper.SetDefault("http.rate_limit.fail_open", true)                     // allow requests when the redis backend errors
-	viper.SetDefault("http.rate_limit.client_ip_header", "Ali-Cdn-Real-Ip") // read only from trusted_proxies
-	viper.SetDefault("http.rate_limit.trust_forwarded_for", false)          // X-Forwarded-For is opt-in
+	viper.SetDefault("http.rate_limit.backend", "memory")          // memory | redis (redis requires redis.enabled)
+	viper.SetDefault("http.rate_limit.fail_open", true)            // allow requests when the redis backend errors
+	viper.SetDefault("http.rate_limit.client_ip_header", "")       // e.g. Ali-Cdn-Real-Ip; read only from trusted_proxies
+	viper.SetDefault("http.rate_limit.trust_forwarded_for", false) // X-Forwarded-For is opt-in
 	viper.SetDefault("http.rate_limit.redis.key_prefix", "rl:")
 	viper.SetDefault("http.rate_limit.session.header", "") // e.g. X-Session-Id
 	viper.SetDefault("http.rate_limit.session.cookie", "") // e.g. cc_sid

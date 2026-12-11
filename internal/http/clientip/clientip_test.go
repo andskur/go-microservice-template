@@ -19,21 +19,21 @@ func request(remote string, headers map[string][]string) *http.Request {
 
 func TestResolver_ClientIP(t *testing.T) {
 	cdnOnly, err := New(Config{
-		Header:         DefaultHeader,
+		Header:         AlibabaCDNHeader,
 		TrustedProxies: []string{"10.0.0.0/8", "fd00::/8", "192.0.2.10"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	withXFF, err := New(Config{
-		Header:            DefaultHeader,
+		Header:            AlibabaCDNHeader,
 		TrustedProxies:    []string{"10.0.0.1", "10.1.0.0/16"},
 		TrustForwardedFor: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	noTrust, err := New(Config{Header: DefaultHeader})
+	noTrust, err := New(Config{Header: AlibabaCDNHeader})
 	if err != nil {
 		t.Fatal(err)
 	}

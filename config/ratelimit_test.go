@@ -52,8 +52,8 @@ http:
 
 func TestRateLimitDefaults(t *testing.T) {
 	rl := loadRateLimit(t, "")
-	if rl.ClientIPHeader != "Ali-Cdn-Real-Ip" {
-		t.Errorf("client_ip_header = %q", rl.ClientIPHeader)
+	if rl.ClientIPHeader != "" {
+		t.Errorf("client_ip_header = %q, want empty (off) by default", rl.ClientIPHeader)
 	}
 	if rl.TrustForwardedFor {
 		t.Error("trust_forwarded_for must default to false")

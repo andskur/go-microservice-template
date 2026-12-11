@@ -164,6 +164,43 @@ func TestRateLimit_EvictsIdleClients(t *testing.T) {
 	}
 }
 
+// A route whose period is longer than idle_ttl keeps its limit: the bucket is
+// not evicted (and reset) while it is still refilling.
+func TestRateLimit_EvictionKeepsLongPeriodLimits(t *testing.T) {
+	rl := newMemoryLimiter(5 * time.Minute)
+	now := time.Unix(1_700_000_000, 0)
+	rl.now = func() time.Time { return now }
+	l := limit{rate: 5, period: time.Hour, burst: 5}
+	allow := func() bool {
+		r, _ := rl.allow(context.Background(), "ip:createsignup:198.51.100.1", l)
+		return r.allowed
+	}
+
+	for i := 0; i < 5; i++ {
+		if !allow() {
+			t.Fatalf("request %d: want allowed within the burst", i+1)
+		}
+	}
+	if allow() {
+		t.Fatal("6th request: want limited")
+	}
+
+	// Idle longer than idle_ttl, but only 6 minutes of a 12-minute token.
+	now = now.Add(6 * time.Minute)
+	if allow() {
+		t.Fatal("after 6m idle: want still limited, the bucket must not be reset by eviction")
+	}
+
+	// Once the bucket is full again (1h), it may be evicted.
+	now = now.Add(2 * time.Hour)
+	allow()
+	now = now.Add(2 * time.Hour)
+	_, _ = rl.allow(context.Background(), "other", l)
+	if got := rl.size(); got != 1 {
+		t.Fatalf("size = %d, want 1 (the refilled idle bucket evicted)", got)
+	}
+}
+
 func TestRateLimit_InvalidConfig(t *testing.T) {
 	bad := []*config.RateLimitConfig{
 		{Enabled: true, RequestsPerSec: 0, Burst: 1},
@@ -172,6 +209,8 @@ func TestRateLimit_InvalidConfig(t *testing.T) {
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, TrustedProxies: []string{"not-an-ip"}},
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, TrustedProxies: []string{"10.0.0.0/99"}},
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, Backend: "memcached"},
+		// trusted_proxies without a client IP header or X-Forwarded-For does nothing.
+		{Enabled: true, RequestsPerSec: 1, Burst: 1, TrustedProxies: []string{"10.0.0.0/8"}},
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, Backend: RateLimitBackendRedis}, // no redis client
 		{Enabled: true, RequestsPerSec: 1, Burst: 1, Routes: map[string]*config.RateLimitRouteConfig{
 			"x": {Rate: 1, Period: "never"},

@@ -67,8 +67,9 @@ type RateLimitConfig struct {
 	// Backend stores the limits: "memory" (per replica, default) or "redis"
 	// (shared across replicas; requires redis.enabled=true).
 	Backend string `mapstructure:"backend"`
-	// ClientIPHeader holds the client IP set by a trusted proxy (default
-	// "Ali-Cdn-Real-Ip"); read only when the TCP peer is in TrustedProxies.
+	// ClientIPHeader holds the client IP set by a trusted proxy (e.g.
+	// "Ali-Cdn-Real-Ip"; default empty = off); read only when the TCP peer is
+	// in TrustedProxies. Set it only when that proxy overwrites the header.
 	ClientIPHeader string `mapstructure:"client_ip_header"`
 	// TrustedProxies lists the IPs/CIDRs of direct peers (e.g. the ingress)
 	// whose ClientIPHeader is honored. Empty = always key on the TCP peer.
