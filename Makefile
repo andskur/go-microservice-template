@@ -149,30 +149,39 @@ endif
 	@$(MIGRATE) create -ext sql -dir $(MIGRATIONS_DIR) -seq $(NAME)
 	@echo "Created migration files in $(MIGRATIONS_DIR)/"
 
+# migrate-up/down/version/force run the service's own `migrate` subcommand with the
+# migrations embedded from db/migrations (the same code path as `<image> migrate up`
+# in the Argo CD PreSync Job). It reads the DATABASE_* variables below.
+MIGRATE_ENV := DATABASE_HOST=$(DATABASE_HOST) DATABASE_PORT=$(DATABASE_PORT) \
+	DATABASE_USER=$(DATABASE_USER) DATABASE_PASSWORD=$(DATABASE_PASSWORD) \
+	DATABASE_NAME=$(DATABASE_NAME) DATABASE_SSL_MODE=$(DATABASE_SSL_MODE)
+MIGRATE_CMD := $(MIGRATE_ENV) go run $(APP_ENTRY_POINT) migrate
+
 .PHONY: migrate-up
-migrate-up: migrate-install
-	@$(MIGRATE) -path $(MIGRATIONS_DIR) -database "$(DATABASE_URL)" up
+migrate-up:
+	@$(MIGRATE_CMD) up
 	@echo "Migrations applied successfully"
 
 .PHONY: migrate-down
-migrate-down: migrate-install
-	@$(MIGRATE) -path $(MIGRATIONS_DIR) -database "$(DATABASE_URL)" down 1
-	@echo "Last migration rolled back"
+migrate-down:
+	@$(MIGRATE_CMD) down $(or $(N),1)
+	@echo "Rolled back $(or $(N),1) migration(s)"
 
 .PHONY: migrate-force
-migrate-force: migrate-install
+migrate-force:
 ifndef VERSION
 	@echo "Error: VERSION parameter is required"
 	@echo "Usage: make migrate-force VERSION=2"
 	@exit 1
 endif
-	@$(MIGRATE) -path $(MIGRATIONS_DIR) -database "$(DATABASE_URL)" force $(VERSION)
+	@$(MIGRATE_CMD) force $(VERSION)
 	@echo "Migration version forced to $(VERSION)"
 
 .PHONY: migrate-version
-migrate-version: migrate-install
-	@$(MIGRATE) -path $(MIGRATIONS_DIR) -database "$(DATABASE_URL)" version
+migrate-version:
+	@$(MIGRATE_CMD) version
 
+# migrate-create and migrate-drop use the golang-migrate CLI (installed into bin/).
 .PHONY: migrate-drop
 migrate-drop: migrate-install
 	@echo "WARNING: This will drop all tables! Press Ctrl+C to cancel, Enter to continue..."

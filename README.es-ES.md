@@ -130,37 +130,34 @@ docker run --name postgres-dev \
   -d pgvector/pgvector:0.8.1-pg16
 ```
 
-Sirve cualquier PostgreSQL 13+; la imagen con pgvector solo hace falta para el ejemplo opcional de pgvector
-(migración `000004`, `models.Document`). Sin la extensión `vector`, esa migración no hace nada.
+Sirve cualquier PostgreSQL 13+. Ninguna migración por defecto usa pgvector; la imagen con pgvector solo
+permite probar el ejemplo opcional de [`docs/examples/pgvector`](docs/examples/pgvector/README.md).
 
-**Instalar herramienta de migración (una vez):**
+**Las migraciones van embebidas en el binario** (`db/migrations/embed.go`) y se aplican con el subcomando
+`migrate`, que lee la misma configuración `database.*` (variables `DATABASE_*`, fichero de configuración,
+TLS según `ssl_mode`) que el módulo de repositorio. Funciona en la imagen scratch, así que un despliegue puede
+ejecutarlo como Job previo (p. ej. un hook PreSync de Argo CD con `<image> migrate up`):
 ```bash
-make migrate-install
+<binario> migrate up          # aplicar todas las migraciones pendientes
+<binario> migrate down N      # deshacer las últimas N migraciones
+<binario> migrate version     # mostrar la versión actual
+<binario> migrate force V     # fijar la versión tras arreglar un estado "dirty"
 ```
 
-**Ejecutar migraciones:**
+**Objetivos de migración disponibles** (`DATABASE_HOST`, `DATABASE_USER`, ... cambian los valores locales):
 ```bash
-# Aplicar todas las migraciones pendientes
-make migrate-up
-
-# Verificar versión actual de migración
-make migrate-version
-```
-
-**Objetivos de migración disponibles:**
-```bash
-make migrate-install      # Instalar CLI golang-migrate
-make migrate-create       # Crear nueva migración (requiere NAME=)
-make migrate-up           # Aplicar todas las migraciones pendientes
-make migrate-down         # Deshacer última migración
-make migrate-force        # Forzar versión de migración (requiere VERSION=)
+make migrate-up           # Aplicar todas las migraciones pendientes (go run . migrate up)
+make migrate-down         # Deshacer la última migración (N=2 para más)
 make migrate-version      # Mostrar versión actual de migración
-make migrate-drop         # Eliminar todas las tablas (⚠️ PELIGRO - requiere confirmación)
+make migrate-force        # Forzar versión de migración (requiere VERSION=)
+make migrate-create       # Crear nueva migración (requiere NAME=; usa el CLI golang-migrate)
+make migrate-drop         # Eliminar todas las tablas (⚠️ PELIGRO - requiere confirmación; CLI golang-migrate)
+make migrate-install      # Instalar el CLI golang-migrate (solo para migrate-create/migrate-drop)
 ```
 
 **Desarrollo local con Docker Compose:**
 ```bash
-# Iniciar Postgres y ejecutar migraciones automáticamente (usa db/migrations)
+# Iniciar Postgres y ejecutar `migrate up` con la imagen del servicio antes de arrancar la app
 make compose-up
 
 # Detener servicios
@@ -170,7 +167,7 @@ make compose-down
 make compose-restart
 ```
 
-Para implementaciones en producción, ejecuta las migraciones antes de iniciar la aplicación o usa un trabajo de migración separado en tu pipeline de despliegue.
+En producción, ejecuta `<image> migrate up` como Job separado antes de arrancar la nueva versión.
 
 **Tests de integración del repositorio**: solo se ejecutan si `TEST_DATABASE_URL` apunta a una base migrada:
 ```bash
@@ -379,7 +376,7 @@ Consulta [Guía de Desarrollo de Módulos](./docs/MODULE_DEVELOPMENT.md) para cr
 - Enums: ints tipados con `String()` y `UserStatusFromString()` insensible a mayúsculas/minúsculas; agrega conversiones proto/JWT más tarde si es necesario.
 - Ganchos: `BeforeAppendModel` (Bun) genera claves UUIDv7 y timestamps en INSERT, actualiza `UpdatedAt` en UPDATE y guarda enums como strings; `AfterScanRow` convierte strings de vuelta a enums.
 - Los timestamps son columnas `timestamptz` (migración `000003`); una lectura sin resultados devuelve `sql.ErrNoRows` envuelto.
-- pgvector: `models.Document` muestra una columna `embedding vector(3)` con `github.com/pgvector/pgvector-go` (ejemplo opcional).
+- pgvector (opcional, desactivado por defecto): `models.Document` muestra una columna `embedding vector(3)` con `github.com/pgvector/pgvector-go`; su migración está en `docs/examples/pgvector` y solo se aplica si la copias a `db/migrations`.
 
 ### Ejemplo: Modelo Usuario
 ```go

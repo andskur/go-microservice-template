@@ -137,37 +137,34 @@ docker run --name postgres-dev \
   -d pgvector/pgvector:0.8.1-pg16
 ```
 
-Any PostgreSQL 13+ works; the pgvector image is only needed for the optional pgvector example
-(migration `000004`, `models.Document`). On a server without the `vector` extension that migration is a no-op.
+Any PostgreSQL 13+ works. No default migration uses pgvector; the pgvector image only lets you try
+the opt-in example in [`docs/examples/pgvector`](docs/examples/pgvector/README.md).
 
-**Install migration tool (one-time):**
+**Migrations are embedded in the binary** (`db/migrations/embed.go`) and applied with the `migrate`
+subcommand, which reads the same `database.*` config (`DATABASE_*` env vars, config file, `ssl_mode` TLS)
+as the repository module. It works in the scratch image, so a deployment can run it as a pre-deploy Job
+(e.g. an Argo CD PreSync hook running `<image> migrate up`):
 ```bash
-make migrate-install
+<binary> migrate up          # apply all pending migrations
+<binary> migrate down N      # roll back the last N migrations
+<binary> migrate version     # print the current version
+<binary> migrate force V     # set the version after fixing a dirty state
 ```
 
-**Run migrations:**
+**Available migration targets** (`DATABASE_HOST`, `DATABASE_USER`, ... override the local defaults):
 ```bash
-# Apply all pending migrations
-make migrate-up
-
-# Check current migration version
-make migrate-version
-```
-
-**Available migration targets:**
-```bash
-make migrate-install      # Install golang-migrate CLI
-make migrate-create       # Create new migration (requires NAME=)
-make migrate-up           # Apply all pending migrations
-make migrate-down         # Rollback last migration
-make migrate-force        # Force migration version (requires VERSION=)
+make migrate-up           # Apply all pending migrations (go run . migrate up)
+make migrate-down         # Roll back the last migration (N=2 for more)
 make migrate-version      # Show current migration version
-make migrate-drop         # Drop all tables (⚠️ DANGER - requires confirmation)
+make migrate-force        # Force migration version (requires VERSION=)
+make migrate-create       # Create new migration files (requires NAME=; uses the golang-migrate CLI)
+make migrate-drop         # Drop all tables (⚠️ DANGER - requires confirmation; golang-migrate CLI)
+make migrate-install      # Install the golang-migrate CLI (needed by migrate-create/migrate-drop only)
 ```
 
 **Local development with Docker Compose:**
 ```bash
-# Start Postgres and auto-run migrations (uses db/migrations)
+# Start Postgres and run `migrate up` from the service image before the app starts
 make compose-up
 
 # Stop services
@@ -177,13 +174,15 @@ make compose-down
 make compose-restart
 ```
 
-For production deployments, run migrations before starting the application or use a separate migration job in your deployment pipeline.
+For production deployments, run `<image> migrate up` as a separate Job before the new version starts.
 
-**Repository integration tests** run only when `TEST_DATABASE_URL` points at a migrated database:
+**Integration tests** run only when `TEST_DATABASE_URL` is set. The repository tests need a migrated
+database; the migration test (`internal/dbmigrate`) creates and drops its own scratch database, so the
+login needs `CREATEDB` (the compose `dev` user has it):
 ```bash
 make compose-up   # or any migrated Postgres
 TEST_DATABASE_URL="postgres://dev:dev@localhost:5432/microservice_template_dev?sslmode=disable" \
-  go test -race -run Integration ./internal/repository
+  go test -race -run Integration ./internal/repository ./internal/dbmigrate
 ```
 
 ### HTTP REST API Setup
@@ -385,7 +384,7 @@ See [Module Development Guide](./docs/MODULE_DEVELOPMENT.md) for creating custom
 - Enums: typed ints with `String()` and case-insensitive `UserStatusFromString()`; add proto/JWT conversions later if needed.
 - Hooks: `BeforeAppendModel` (Bun) generates UUIDv7 keys and timestamps on INSERT, refreshes `UpdatedAt` on UPDATE and stores enums as strings; `AfterScanRow` converts strings back to enums.
 - Timestamps are `timestamptz` columns (migration `000003`); not-found reads return a wrapped `sql.ErrNoRows`.
-- pgvector: `models.Document` shows an `embedding vector(3)` column via `github.com/pgvector/pgvector-go` (optional example).
+- pgvector (opt-in, off by default): `models.Document` shows an `embedding vector(3)` column via `github.com/pgvector/pgvector-go`; its migration lives in `docs/examples/pgvector` and is not applied unless you copy it into `db/migrations`.
 
 ### Example: User Model
 ```go

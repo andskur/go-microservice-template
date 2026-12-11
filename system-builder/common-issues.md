@@ -144,7 +144,7 @@ t := time.Unix(pb.CreatedAt, 0)
 
 **Table does not exist**
 - Cause: Migrations not run.
-- Fix: Add migrate init container or run `make migrate-up` from host before start.
+- Fix: Run `<image> migrate up` before start (the compose `migrate` service does) or `make migrate-up` from the host.
 
 **401 with mock_auth**
 - Cause: Swagger middleware still checks Authorization header presence.

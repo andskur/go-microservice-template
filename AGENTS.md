@@ -340,27 +340,29 @@ websocket:
 - Status enums: dual fields (`Status UserStatus bun:"-"` + `StatusSQL string bun:"status,notnull"`); hooks convert between enum and string.
 - UUIDs: UUIDv7 (`uuid.NewV7()`, gofrs/uuid) generated in the insert hook when nil.
 - Timestamps: `timestamptz` columns; insert hook sets `created_at`/`updated_at` (UTC) when zero, update hook refreshes `updated_at`; DB trigger also updates `updated_at`.
-- Migrations: use `golang-migrate/migrate` via Makefile; migrations in `db/migrations/` dir; create with `make migrate-create NAME=<name>`; run with `make migrate-up`.
+- Migrations: golang-migrate files in `db/migrations/`, embedded into the binary (`db/migrations/embed.go`) and applied with `<binary> migrate up|down N|version|force V` (`cmd/migrate`, `internal/dbmigrate`); create with `make migrate-create NAME=<name>`; run locally with `make migrate-up`.
+- A service without a database deletes `db/migrations`, `cmd/migrate`, `internal/dbmigrate`, the `migrate.Cmd(app)` registration in `cmd/` and the compose `migrate` service.
+- `000002_users_table` and `000003_users_timestamptz` are the users example: a service that replaces the users table deletes both (and adds its own tables from `000002`).
 - Connection config: pgdriver options from `database.host`, `database.port`, `database.user`, `database.password`, `database.name`, `database.ssl_mode` (TLS always set explicitly); pool via `max_open_conns`, `max_idle_conns`, `conn_max_lifetime` on `*sql.DB`.
 - Health check: `SELECT 1` via `db.ExecContext(ctx, ...)` in module `HealthCheck` (also run during `Init`).
 - Graceful shutdown: `db.Close()` in module `Stop`; guard nil before closing; Stop is idempotent.
 - Query patterns: `db.NewSelect().Model(m).Where(...).Scan(ctx)` for reads; `db.NewInsert().Model(m).Returning("*").Exec(ctx)` for creates.
 - Error handling: wrap with context (`fmt.Errorf("action: %w", err)`); check `errors.Is(err, sql.ErrNoRows)` for not-found.
 - UserGetter pattern: enum with `Get(query *bun.SelectQuery, model *Model)`; apply `WherePK()` or `Where("?TableAlias.? = ?", bun.Ident(col), v)`.
-- pgvector: optional example `models.Document` (`pgvector.Vector`, `bun:"type:vector(3)"`) + migration `000004` that is a no-op without the `vector` extension; docker-compose uses `pgvector/pgvector:0.8.1-pg16`.
+- pgvector: opt-in only. `models.Document` (`pgvector.Vector`, `bun:"type:vector(3)"`) is an example; its migration is in `docs/examples/pgvector/` (copy it into `db/migrations` to opt in). No default migration creates the `vector` extension (`TestNoPgvectorByDefault`). docker-compose uses `pgvector/pgvector:0.8.1-pg16` so the example can be tried locally.
 - Tests: hooks/getter tests run without a DB (`query.String()` on an unconnected `bun.DB`); integration tests in `internal/repository/integration_test.go` run only with `TEST_DATABASE_URL` set to a migrated DB.
 
 ### Database Migrations
-- Migrations managed by `golang-migrate/migrate` CLI tool; install via `make migrate-install`.
+- Migrations use golang-migrate as a library: `db/migrations/*.sql` are embedded (`embed.go`) and the `migrate` subcommand applies them with the repository's `database.*` config (incl. `ssl_mode`). The golang-migrate CLI (`make migrate-install`) is only used by `migrate-create` and `migrate-drop`.
 - Migration files live in `db/migrations/` with sequential numbering (`000001`, `000002`, ...).
 - Each migration has `.up.sql` (forward) and `.down.sql` (rollback) files.
 - Schema uses PostgreSQL ENUM `user_status` ('active', 'deleted'); DB trigger updates `updated_at` column.
 - Create migrations with `make migrate-create NAME=<descriptive_name>`; always test down migrations.
-- Apply migrations with `make migrate-up`; rollback with `make migrate-down`; check version with `make migrate-version`; recover with `make migrate-force VERSION=<n>`.
+- Apply migrations with `make migrate-up`; rollback with `make migrate-down` (`N=<n>` for more); check version with `make migrate-version`; recover with `make migrate-force VERSION=<n>`. All of them run `go run ... migrate ...`.
 - Use `make migrate-drop` (with confirmation) to drop all tables during local development only.
 - Never modify applied migrations; create new migrations to fix issues.
 - Use `IF EXISTS`/`IF NOT EXISTS` for idempotent migrations safe to re-run.
-- Production: run migrations before app startup or as separate deployment job.
+- Production: run `<image> migrate up` as a separate Job before the new version starts (e.g. Argo CD PreSync); docker-compose runs the same command in its `migrate` service.
 
 ### Adding a New Module
 1. Define config struct in `config/scheme.go` when the module is configurable; skip if always-on.

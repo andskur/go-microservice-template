@@ -9,6 +9,27 @@ This directory contains SQL migration files managed by [golang-migrate](https://
   - `*.up.sql` - Applied when migrating forward
   - `*.down.sql` - Applied when rolling back
 
+## Embedded in the binary
+
+`embed.go` embeds every `*.sql` file here into the service binary, and the
+`migrate` subcommand applies them with golang-migrate (same file format and
+`schema_migrations` table as the golang-migrate CLI). It reads the same
+`database.*` config as the repository module, so it works in the scratch image:
+
+```bash
+<binary> migrate up          # apply all pending migrations (Argo CD PreSync: <image> migrate up)
+<binary> migrate down N      # roll back the last N migrations
+<binary> migrate version     # print the current version
+<binary> migrate force V     # set the version after fixing a dirty state
+```
+
+New files are picked up on the next build; no other registration is needed.
+
+A service without a database (e.g. an API gateway) deletes this directory together with
+`cmd/migrate`, `internal/dbmigrate`, the `migrate.Cmd(app)` registration in
+`cmd/microservice-template.go` and the compose `migrate` service: `embed.go` does not compile
+without any `*.sql` file.
+
 ## Usage
 
 ### Create new migration
@@ -21,9 +42,10 @@ make migrate-create NAME=add_user_roles
 make migrate-up
 ```
 
-### Rollback last migration
+### Roll back migrations
 ```bash
-make migrate-down
+make migrate-down        # last one
+make migrate-down N=2    # last two
 ```
 
 ### Check current version
@@ -56,12 +78,17 @@ make migrate-drop
 - `000002_users_table` - Creates users table with status enum, indexes, and update trigger
 - `000003_users_timestamptz` - Converts `users.created_at`/`updated_at` to `timestamptz` (existing values interpreted as UTC).
   Added as a new migration instead of editing `000002`, so databases that already applied `000002` pick it up.
-- `000004_documents_pgvector_example` - Optional pgvector example: creates the `vector` extension, a `documents`
-  table with `embedding vector(3)` and an HNSW index, but only when the extension is available on the server
-  (`pg_available_extensions`); on plain PostgreSQL it is a no-op. Backs `models.Document`. Delete it (and the model)
-  if you do not need vector search. The down migration drops the table and leaves the extension installed.
 
-Use `timestamptz` for all new timestamp columns. The docker-compose Postgres image is `pgvector/pgvector:0.8.1-pg16`.
+**`000002` and `000003` are the users example; replace both.** A service that replaces the users table
+deletes `000002_users_table` *and* `000003_users_timestamptz` (it alters `users`), then adds its own tables
+starting at `000002`.
+
+**pgvector is opt-in.** No migration here creates the `vector` extension. The example migration for
+`models.Document` is in [`docs/examples/pgvector`](../../docs/examples/pgvector/README.md); copy it here
+to opt in.
+
+Use `timestamptz` for all new timestamp columns. The docker-compose Postgres image is `pgvector/pgvector:0.8.1-pg16`
+(plain PostgreSQL 16 plus the extension, available but not installed).
 
 ## Migration Naming Convention
 

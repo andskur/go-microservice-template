@@ -4,7 +4,7 @@ Objective: orchestrate all services plus dependencies.
 
 Template Steps (fill from requirements)
 - Pre-build: copy protocols into each service and update Dockerfiles to copy protocols first and use correct binary names.
-- Migration strategy: use migrate init container (recommended) that runs before the service starts.
+- Migration strategy: a `migrate` service built from the service image running `migrate up` (migrations are embedded in the binary), with the service depending on it (`service_completed_successfully`).
 - Write docker-compose.yml with services, builds/images, env vars (explicitly enable modules), networks, volumes, health checks.
 - Add .env (compose) with shared settings.
 - Build and start: `docker-compose build`, `docker-compose up -d`.

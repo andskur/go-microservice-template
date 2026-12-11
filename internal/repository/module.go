@@ -48,13 +48,10 @@ func (m *Module) Init(ctx context.Context) error {
 		return nil // already initialized
 	}
 
-	opts, err := driverOptions(m.config)
+	sqldb, err := OpenSQLDB(m.config)
 	if err != nil {
-		return fmt.Errorf("database options: %w", err)
+		return err
 	}
-
-	sqldb := sql.OpenDB(pgdriver.NewConnector(opts...))
-	applyPoolSettings(sqldb, m.config)
 
 	// Unknown columns are ignored on scan, so adding a column before deploying
 	// the matching struct field does not break reads.
@@ -70,6 +67,21 @@ func (m *Module) Init(ctx context.Context) error {
 
 	logger.Log().Infof("%s module initialized successfully", m.Name())
 	return nil
+}
+
+// OpenSQLDB opens a database/sql handle on the Bun pgdriver with the same
+// connection, TLS (ssl_mode) and pool settings as the repository module.
+// The migrate command uses it, so migrations and the service share one config.
+// It does not connect; the first query does.
+func OpenSQLDB(cfg *config.DatabaseConfig) (*sql.DB, error) {
+	opts, err := driverOptions(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("database options: %w", err)
+	}
+
+	sqldb := sql.OpenDB(pgdriver.NewConnector(opts...))
+	applyPoolSettings(sqldb, cfg)
+	return sqldb, nil
 }
 
 // driverOptions converts the database config into Bun pgdriver connector options.
