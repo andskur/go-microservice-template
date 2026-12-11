@@ -95,6 +95,12 @@ func setDefaults() {
 	viper.SetDefault("nats.enabled", false)
 	viper.SetDefault("nats.url", "nats://localhost:4222")
 	viper.SetDefault("nats.name", "microservice-template")
+	// Auth keys need defaults too: AutomaticEnv only resolves keys viper already
+	// knows, so without them NATS_USER/NATS_PASSWORD/... never reach the config.
+	viper.SetDefault("nats.user", "")
+	viper.SetDefault("nats.password", "")
+	viper.SetDefault("nats.token", "")
+	viper.SetDefault("nats.creds_file", "")
 	viper.SetDefault("nats.connect_timeout", "5s")
 	viper.SetDefault("nats.reconnect_wait", "2s")
 	viper.SetDefault("nats.max_reconnects", -1) // reconnect forever
