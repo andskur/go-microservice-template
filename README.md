@@ -369,8 +369,10 @@ On `Init` it connects and creates or updates the streams and durable pull consum
 `Publish(ctx, subject, data, opts...)` (stream ack, retries with backoff, `Nats-Msg-Id` dedup) and
 `RegisterHandler(stream, durable, handler)` for workers: `nil` → Ack, error → Nak with delay (consumer `backoff` or
 `nak_delay`), `nats.Permanent(err)`/panic or `max_deliver` reached → Term. Trace context travels in message headers
-via the global OTel propagator. `Stop` stops consuming and waits for in-flight handlers. Health: connection `CONNECTED`
-(a readiness signal, not liveness: it also fails during a reconnect). `EnsureStream`/`EnsureConsumer` create streams and
+via the global OTel propagator. `Stop` stops consuming and waits for in-flight handlers. Health reflects the module's
+own state (fails before Init or once the connection is closed, not during a temporary reconnect); `Ping(ctx)` checks
+server reachability. Set at most one auth method; prefer `creds_file`. URLs are logged with userinfo redacted.
+`EnsureStream`/`EnsureConsumer` create streams and
 consumers from a service's own config keys (e.g. env-prefixed names). Messages should carry ids only; the worker loads
 the rest from the database.
 
@@ -379,7 +381,8 @@ the rest from the database.
 | `nats.enabled` | `NATS_ENABLED` | `false` |
 | `nats.url` (comma-separated) | `NATS_URL` | `nats://localhost:4222` |
 | `nats.name` | `NATS_NAME` | `microservice-template` |
-| `nats.user` / `nats.password` / `nats.token` / `nats.creds_file` | `NATS_USER` / `NATS_PASSWORD` / `NATS_TOKEN` / `NATS_CREDS_FILE` | empty |
+| `nats.user` / `nats.password` / `nats.token` / `nats.creds_file` (one method) | `NATS_USER` / `NATS_PASSWORD` / `NATS_TOKEN` / `NATS_CREDS_FILE` | empty |
+| `nats.tls.ca_file` / `nats.tls.cert_file` / `nats.tls.key_file` | `NATS_TLS_CA_FILE` / `NATS_TLS_CERT_FILE` / `NATS_TLS_KEY_FILE` | empty (system CAs, no client cert) |
 | `nats.connect_timeout` / `nats.reconnect_wait` | `NATS_CONNECT_TIMEOUT` / `NATS_RECONNECT_WAIT` | `5s` / `2s` |
 | `nats.max_reconnects` | `NATS_MAX_RECONNECTS` | `-1` (forever) |
 | `nats.publish_timeout` / `nats.publish_retries` / `nats.publish_retry_wait` | `NATS_PUBLISH_TIMEOUT` / `NATS_PUBLISH_RETRIES` / `NATS_PUBLISH_RETRY_WAIT` | `5s` / `3` / `200ms` |

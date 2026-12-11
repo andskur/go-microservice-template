@@ -1564,7 +1564,8 @@ grpc_client:
   worker for handlers registered with `RegisterHandler` (must happen before `Start`).
 - `EnsureStream` / `EnsureConsumer` expose the same idempotent setup for streams and consumers built from a
   service's own config (call them after `Init`, consumers before `Start`).
-- `HealthCheck` reflects the connection state, so it belongs to readiness, not liveness.
+- `HealthCheck` reflects the module's own state (not initialized / connection closed), not a temporary
+  reconnect; `Ping(ctx)` checks server reachability separately.
 - `Stop` stops consuming, waits for in-flight handlers with a `sync.WaitGroup` bounded by the stop context,
   cancels the handler context if it expires, then drains the connection.
 - Tests use an embedded `nats-server` with JetStream (`StoreDir: t.TempDir()`, random port).

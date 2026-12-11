@@ -19,9 +19,9 @@ curl http://localhost:8222/healthz
 
 ## Configuration
 
-Scalar settings can come from env vars (`nats.url` -> `NATS_URL`), including the auth keys
-(`NATS_USER`, `NATS_PASSWORD`, `NATS_TOKEN`, `NATS_CREDS_FILE`), so credentials can come from a
-Kubernetes Secret. Streams and consumers are lists, so define them in a config file
+Scalar settings can come from env vars (`nats.url` -> `NATS_URL`, `nats.tls.ca_file` ->
+`NATS_TLS_CA_FILE`), including the auth keys (`NATS_USER`, `NATS_PASSWORD`, `NATS_TOKEN`,
+`NATS_CREDS_FILE`), so credentials can come from a Kubernetes Secret. Streams and consumers are lists, so define them in a config file
 (`--config config.yaml`), or create them in code from your own config keys (see
 [Streams and consumers from code](#streams-and-consumers-from-code)).
 
@@ -30,11 +30,15 @@ nats:
   enabled: true                      # NATS_ENABLED (default false)
   url: nats://localhost:4222         # NATS_URL; comma-separated for a cluster
   name: microservice-template        # NATS_NAME, connection name shown by the server
-  # Auth: pick one (or none for local dev)
-  user: ""                           # NATS_USER
-  password: ""                       # NATS_PASSWORD
+  # Auth: at most one method (or none for local dev); setting more than one fails Init
+  user: ""                           # NATS_USER (with password)
+  password: ""                       # NATS_PASSWORD (with user)
   token: ""                          # NATS_TOKEN
-  creds_file: ""                     # NATS_CREDS_FILE (.creds with JWT + NKey seed)
+  creds_file: ""                     # NATS_CREDS_FILE (.creds with JWT + NKey seed; recommended)
+  tls:                               # optional; empty = system CA pool, no client certificate
+    ca_file: ""                      # NATS_TLS_CA_FILE, PEM CA that signed the server certificate
+    cert_file: ""                    # NATS_TLS_CERT_FILE, client certificate for mTLS (with key_file)
+    key_file: ""                     # NATS_TLS_KEY_FILE, client key for mTLS (with cert_file)
   connect_timeout: 5s                # NATS_CONNECT_TIMEOUT
   reconnect_wait: 2s                 # NATS_RECONNECT_WAIT
   max_reconnects: -1                 # NATS_MAX_RECONNECTS (-1 = forever)
@@ -64,6 +68,19 @@ nats:
 Streams and consumers are created or updated on `Init` (`CreateOrUpdateStream` /
 `CreateOrUpdateConsumer`), so restarting with changed settings updates them in place.
 Settings the server cannot change (for example storage type) make `Init` fail with the server error.
+
+### Authentication and TLS
+
+- Prefer `creds_file` (a `.creds` file with a user JWT and NKey seed, e.g. mounted from a Secret):
+  the client signs a server challenge, so no secret crosses the wire. `user`/`password` and `token`
+  are sent to the server as they are, in cleartext unless the connection uses TLS.
+- Use one account per environment (staging and prod must not share credentials), with the
+  credentials delivered as env vars or a mounted file, never in a config file in git.
+- For TLS, use a `tls://` URL. Set `tls.ca_file` when the server certificate comes from an internal
+  CA (for example cert-manager), and `tls.cert_file` + `tls.key_file` when the server requires
+  client certificates (mTLS).
+- Credentials embedded in `url` (`nats://user:pass@host`, `nats://token@host`) work, and the module
+  logs URLs with the userinfo replaced by `redacted`, but prefer the separate keys above.
 
 ### Streams and consumers from code
 
@@ -187,6 +204,12 @@ func (w *EmailWorker) Handle(ctx context.Context, msg jetstream.Msg) error {
 }
 ```
 
+- **Handlers must be idempotent.** Delivery is at-least-once: the ack is not confirmed by the
+  server, and a slow handler can outlive `ack_wait`, so the same message can be handled twice.
+- **Handler errors must not include payload values** (or other user data): the error text is
+  logged, set as the span status, and sent to the server as the `Term` reason (visible in the
+  `MSG_TERMINATED` advisory). Wrap with ids and context only, as above.
+
 The runner settles the message from the handler result; handlers must not Ack/Nak/Term themselves:
 
 | Handler result | Action |
@@ -198,8 +221,9 @@ The runner settles the message from the handler result; handlers must not Ack/Na
 
 Call `msg.InProgress()` from long-running handlers to extend `ack_wait`.
 
-A panicking handler is recovered: the panic value and its stack trace are logged at error level
-together with the subject, and the message is terminated.
+A panicking handler is recovered: the stack trace, the panic value's type and the subject are
+logged at error level, and the message is terminated with the reason `handler panic`. The panic
+value itself is not logged or sent, since it may contain payload data.
 
 ## Tracing
 
@@ -215,11 +239,14 @@ propagator and tracer provider; nothing else needs to change.
 - `Stop`: stop consuming (buffered, unprocessed messages are redelivered after `ack_wait`), wait for
   in-flight handlers until the stop deadline, cancel the handler context if it expires, then drain and
   close the connection. Idempotent.
-- `HealthCheck`: error unless the connection status is `CONNECTED`, so it also fails during a
-  reconnect, a drain or after close. It answers "can this pod publish and consume right now", which
-  is a **readiness** question: wire it to readiness (`/ready`), not liveness. The client reconnects
-  on its own, so a short NATS outage should take pods out of rotation rather than restart them all.
-  Until the template splits liveness and readiness it is included in `GET /health`.
+- `HealthCheck`: reports the module's own state only. It fails before `Init` and once the
+  connection is closed (after `Stop`, or when `max_reconnects` is used up), not during a temporary
+  disconnect: the client reconnects on its own and buffers publishes meanwhile, and a NATS blip must
+  not take every pod out of rotation or restart it. It feeds readiness (`/ready`, today `GET /health`),
+  never liveness.
+- Disconnects and reconnects are logged (warn / info, URL redacted). To check whether the server is
+  reachable right now, call `Ping(ctx)` (a round trip, bounded by `ctx` or `connect_timeout`) or
+  read `Conn().Status()`.
 
 ## Testing
 

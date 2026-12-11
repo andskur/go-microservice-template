@@ -335,15 +335,17 @@ websocket:
 ### NATS JetStream Module
 - Optional; enabled via `nats.enabled=true`. Config struct `config.NATSConfig` (`nats.*` keys), defaults in `config/init.go`.
 - Implementation: `internal/nats/` (package `nats`; import as `natsmod`, nats.go is imported as `natsgo`). Uses the `jetstream` package, not legacy `JetStreamContext`.
-- Keys: `url` (comma-separated), `name`, `user`/`password`/`token`/`creds_file`, `connect_timeout`, `reconnect_wait`, `max_reconnects` (-1 forever), `publish_timeout`, `publish_retries`, `publish_retry_wait`, `nak_delay`; lists `streams[]` (name, subjects, retention, max_age, storage, replicas, duplicates) and `consumers[]` (stream, durable, filter_subject, ack_wait, max_deliver, backoff, max_ack_pending, workers) are config-file only.
+- Keys: `url` (comma-separated), `name`, `user`/`password`/`token`/`creds_file` (at most one method; prefer creds), `tls.ca_file`/`tls.cert_file`/`tls.key_file`, `connect_timeout`, `reconnect_wait`, `max_reconnects` (-1 forever), `publish_timeout`, `publish_retries`, `publish_retry_wait`, `nak_delay`; lists `streams[]` (name, subjects, retention, max_age, storage, replicas, duplicates) and `consumers[]` (stream, durable, filter_subject, ack_wait, max_deliver, backoff, max_ack_pending, workers) are config-file only.
 - Init creates/updates streams and consumers (`CreateOrUpdateStream/Consumer`); registered in `registerNATS` (infrastructure, before service); `app.NATS()` is nil when disabled; inject `*nats.Module` or `nats.Publisher` via constructors.
 - `Publish(ctx, subject, data, opts...)`: retries with exponential backoff, same `Nats-Msg-Id` for every attempt (`WithMsgID` for a stable key). Publish-after-commit can lose the event if the process dies between commit and publish (outbox caveat, documented in `docs/NATS_GUIDE.md`).
 - Workers: `RegisterHandler(stream, durable, handler)` before Start. `nil` → Ack; error → NakWithDelay (consumer backoff or `nak_delay`); `nats.Permanent(err)`, panic, or `max_deliver` reached → Term. Handlers must not ack themselves.
 - Trace context: injected/extracted via `otel.GetTextMapPropagator()` in message headers; consumer span from global tracer.
 - `EnsureStream(ctx, config.NATSStreamConfig)` / `EnsureConsumer(ctx, config.NATSConsumerConfig)`: same parsing/validation as the config lists; call after Init (consumer: before Start) for names built from service config/env (e.g. `NATS_STREAM_ORACLE_PHOTO`).
 - Messages carry ids only (e.g. `{"id":"..."}`); workers load the rest from the DB. Never put sensitive fields in a message.
-- Handler panics are logged with `debug.Stack()` and Term'd.
-- HealthCheck: connection status CONNECTED (fails during reconnect); a readiness signal, never liveness. docker-compose has a `nats` service (`-js`, monitoring 8222).
+- Handlers must be idempotent (at-least-once); handler errors must not contain payload values (logged, span status, Term reason).
+- Handler panics are logged with `debug.Stack()` and the panic value's type (never the value) and Term'd.
+- URLs are logged via `redactURLs` (userinfo replaced); never log `config.URL` directly.
+- HealthCheck: own state only (fails before Init or when the connection is closed, not during reconnect); `Ping(ctx)` checks reachability. docker-compose has a `nats` service (`-js`, monitoring 8222).
 - Tests: embedded `nats-server` (JetStream, `t.TempDir()` store, random port); `go test -race ./internal/nats/...`.
 
 ### Repository Layer with go-pg

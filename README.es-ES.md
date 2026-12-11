@@ -364,7 +364,9 @@ error → Nak con retraso, `nats.Permanent(err)` o `max_deliver` alcanzado → T
 cabeceras. Publicar después del commit puede perder el evento si el proceso muere entre ambos; usa un outbox
 transaccional si importa. Los mensajes llevan solo ids; el worker carga el resto de la base de datos. `EnsureStream` y
 `EnsureConsumer` crean streams y consumidores desde claves de configuración propias del servicio. El health check
-(conexión `CONNECTED`) es una señal de readiness, no de liveness. Detalles y todas las claves en [docs/NATS_GUIDE.md](./docs/NATS_GUIDE.md).
+refleja solo el estado propio del módulo (falla antes de `Init` o con la conexión cerrada, no durante una reconexión);
+`Ping(ctx)` comprueba si el servidor responde. Usa un solo método de autenticación (preferible `creds_file`); TLS con
+`NATS_TLS_CA_FILE`, `NATS_TLS_CERT_FILE` y `NATS_TLS_KEY_FILE`. Las URLs se registran sin credenciales. Detalles y todas las claves en [docs/NATS_GUIDE.md](./docs/NATS_GUIDE.md).
 
 ### Agregar módulos personalizados
 
