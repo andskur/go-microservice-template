@@ -41,8 +41,8 @@ type HealthConfig struct {
 	// HealthCheck is reported in the /ready body but does not fail /ready.
 	// Env: HEALTH_READINESS_EXEMPT=redis,nats.
 	ReadinessExempt []string `mapstructure:"readiness_exempt"`
-	Port          int    `mapstructure:"port"`    // Listen port (e.g., 8081)
-	Enabled       bool   `mapstructure:"enabled"` // Enable the health port
+	Port            int      `mapstructure:"port"`    // Listen port (e.g., 8081)
+	Enabled         bool     `mapstructure:"enabled"` // Enable the health port
 }
 
 // HTTPConfig holds HTTP server settings.
