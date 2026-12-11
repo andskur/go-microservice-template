@@ -257,6 +257,7 @@ func (app *App) registerGRPCClients() error {
 	for _, clientModule := range app.grpcClients.Modules() {
 		logger.Log().Infof("grpc client %q enabled, registering %s module",
 			clientModule.ClientName(), clientModule.Name())
+		clientModule.SetTracing(app.tracingEnabled())
 		app.modules.Register(clientModule)
 	}
 	return nil
