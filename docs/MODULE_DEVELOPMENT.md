@@ -395,10 +395,10 @@ func (r *PostgresRepository) UserBy(user *models.User, getter UserGetter) error 
 - Integration tests run only when `TEST_DATABASE_URL` is set (see `internal/repository/integration_test.go`).
 
 **pgvector (opt-in example, not applied by default):**
-- `models.Document` has `Embedding pgvector.Vector bun:"embedding,type:vector(3)"` (`github.com/pgvector/pgvector-go`).
-- The example migration (extension, `documents` table, HNSW index) is in `docs/examples/pgvector/`; copy it into `db/migrations` to opt in. See that README.
-- Nearest-neighbor query: `db.NewSelect().Model(&doc).OrderExpr("embedding <=> ?", pgvector.NewVector(q)).Limit(1).Scan(ctx)`.
-- docker-compose uses `pgvector/pgvector:0.8.1-pg16` so the example can be tried locally. Remove the model and the example if you do not need vector search.
+- Everything is in `docs/examples/pgvector/`: the migration (`documents` table, HNSW index, `updated_at` trigger), the `Document` model (`pgvector.Vector`, `Validate`, UUIDv7 hook) and copy steps. Nothing is in `db/migrations`, `internal/models` or `go.mod` by default.
+- The `vector` extension is created by infra / DB bootstrap with a privileged role; the example migration only checks `pg_extension` and fails with a clear message when it is missing.
+- Nearest-neighbor query: `db.NewSelect().Model(&docs).OrderExpr("embedding <=> ?", pgvector.NewVector(q)).Limit(5).Scan(ctx)`.
+- docker-compose and CI use `pgvector/pgvector:0.8.1-pg16` (PostgreSQL 16 plus the extension files) so the example can be tried locally.
 
 
 ### 5. Fast Health Checks

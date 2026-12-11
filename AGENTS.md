@@ -349,12 +349,17 @@ websocket:
 - Query patterns: `db.NewSelect().Model(m).Where(...).Scan(ctx)` for reads; `db.NewInsert().Model(m).Returning("*").Exec(ctx)` for creates.
 - Error handling: wrap with context (`fmt.Errorf("action: %w", err)`); check `errors.Is(err, sql.ErrNoRows)` for not-found.
 - UserGetter pattern: enum with `Get(query *bun.SelectQuery, model *Model)`; apply `WherePK()` or `Where("?TableAlias.? = ?", bun.Ident(col), v)`.
-- pgvector: opt-in only. `models.Document` (`pgvector.Vector`, `bun:"type:vector(3)"`) is an example; its migration is in `docs/examples/pgvector/` (copy it into `db/migrations` to opt in). No default migration creates the `vector` extension (`TestNoPgvectorByDefault`). docker-compose uses `pgvector/pgvector:0.8.1-pg16` so the example can be tried locally.
-- Tests: hooks/getter tests run without a DB (`query.String()` on an unconnected `bun.DB`); integration tests in `internal/repository/integration_test.go` run only with `TEST_DATABASE_URL` set to a migrated DB.
+- pgvector: opt-in only, docs-only example in `docs/examples/pgvector/` (migration SQL + `Document` model + copy steps); not in `db/migrations`, `internal/models` or `go.mod`. The `vector` extension is created by infra/DB bootstrap; the example migration only checks `pg_extension`. No default migration creates the extension (`TestNoPgvectorByDefault`). docker-compose/CI use `pgvector/pgvector:0.8.1-pg16`.
+- TLS/timeouts: `database.ssl_mode` (disable/require/verify-ca/verify-full), `database.ssl_root_cert` (PEM CA for verify-ca/verify-full, e.g. RDS), `database.dial_timeout`/`read_timeout`/`write_timeout` (pgdriver; defaults 5s/10s/5s). Shared with `migrate` via `repository.OpenSQLDB`.
+- Privacy: repository logs/errors carry the user UUID only, never the email.
+- `AfterScanRow` skips the status parse when `status` was not selected (`StatusSQL == ""`).
+- Tests: hooks/getter tests run without a DB (`query.String()` on an unconnected `bun.DB`); integration tests in `internal/repository/integration_test.go` and `internal/dbmigrate` run only with `TEST_DATABASE_URL` set. CI sets it: a Postgres service, migrations up → down -all → `migrate up` as a non-superuser (CREATEDB) owner role, then `make test`.
 
 ### Database Migrations
 - Migrations use golang-migrate as a library: `db/migrations/*.sql` are embedded (`embed.go`) and the `migrate` subcommand applies them with the repository's `database.*` config (incl. `ssl_mode`). The golang-migrate CLI (`make migrate-install`) is only used by `migrate-create` and `migrate-drop`.
 - Migration files live in `db/migrations/` with sequential numbering (`000001`, `000002`, ...).
+- `000001`-`000003` are the template's example; `000002` and `000003` are the users example — replace both. After template sync the service owns the numbering; the template does not add numbered migrations that alter service tables (examples go under `docs/examples/`).
+- `000003` (`ALTER COLUMN ... TYPE timestamptz`: table rewrite under ACCESS EXCLUSIVE, assumes the server TimeZone was UTC) is a template exception; services with data use expand/contract (new column, backfill, switch, drop).
 - Each migration has `.up.sql` (forward) and `.down.sql` (rollback) files.
 - Schema uses PostgreSQL ENUM `user_status` ('active', 'deleted'); DB trigger updates `updated_at` column.
 - Create migrations with `make migrate-create NAME=<descriptive_name>`; always test down migrations.

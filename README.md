@@ -127,6 +127,16 @@ The repository module requires PostgreSQL when enabled. It uses [Bun](https://bu
 (`github.com/uptrace/bun`) with Bun's native `pgdriver` and `pgdialect`; pool settings
 (`max_open_conns`, `max_idle_conns`, `conn_max_lifetime`) are applied to the underlying `database/sql` pool.
 
+| Key | Env | Default | Notes |
+|-----|-----|---------|-------|
+| `database.ssl_mode` | `DATABASE_SSL_MODE` | `disable` | `disable`, `require` (encrypt, no verification), `verify-ca`, `verify-full` |
+| `database.ssl_root_cert` | `DATABASE_SSL_ROOT_CERT` | empty | PEM CA bundle for `verify-ca`/`verify-full` (a managed Postgres CA such as the RDS bundle); empty = system roots; rejected with `disable`/`require` |
+| `database.dial_timeout` | `DATABASE_DIAL_TIMEOUT` | `5s` | TCP connect timeout (pgdriver) |
+| `database.read_timeout` | `DATABASE_READ_TIMEOUT` | `10s` | per socket read; bounds each query until `IRepository` takes a `context.Context` (#54) |
+| `database.write_timeout` | `DATABASE_WRITE_TIMEOUT` | `5s` | per socket write |
+
+The `migrate` subcommand uses the same keys. Repository logs and errors carry the user UUID only, never the email.
+
 **Quick start with Docker:**
 ```bash
 docker run --name postgres-dev \
@@ -176,7 +186,17 @@ make compose-restart
 
 For production deployments, run `<image> migrate up` as a separate Job before the new version starts.
 
-**Integration tests** run only when `TEST_DATABASE_URL` is set. The repository tests need a migrated
+**Migration numbering:** `000001`-`000003` are the template's example schema; `000002` and `000003` are the
+users example, so a service that replaces the users table replaces both. After the first template sync the
+service owns the numbering in `db/migrations`; the template keeps optional examples (like pgvector) out of the
+sequence. `000003` (users timestamps to `timestamptz`) is a template exception: it rewrites the table under an
+`ACCESS EXCLUSIVE` lock and reads the old `timestamp` values as UTC, which only holds if the server `TimeZone`
+was UTC. A real service with data uses expand/contract instead (add a column, backfill, switch, drop the old
+column later). Details: [`db/migrations/README.md`](db/migrations/README.md).
+
+**Integration tests** run only when `TEST_DATABASE_URL` is set; CI starts a Postgres service, runs the
+migrations up, `down -all` and up (the last with `<binary> migrate up`) as a non-superuser that owns its
+database, and sets it for `make test`. The repository tests need a migrated
 database; the migration test (`internal/dbmigrate`) creates and drops its own scratch database, so the
 login needs `CREATEDB` (the compose `dev` user has it):
 ```bash
@@ -384,7 +404,7 @@ See [Module Development Guide](./docs/MODULE_DEVELOPMENT.md) for creating custom
 - Enums: typed ints with `String()` and case-insensitive `UserStatusFromString()`; add proto/JWT conversions later if needed.
 - Hooks: `BeforeAppendModel` (Bun) generates UUIDv7 keys and timestamps on INSERT, refreshes `UpdatedAt` on UPDATE and stores enums as strings; `AfterScanRow` converts strings back to enums.
 - Timestamps are `timestamptz` columns (migration `000003`); not-found reads return a wrapped `sql.ErrNoRows`.
-- pgvector (opt-in, off by default): `models.Document` shows an `embedding vector(3)` column via `github.com/pgvector/pgvector-go`; its migration lives in `docs/examples/pgvector` and is not applied unless you copy it into `db/migrations`.
+- pgvector (opt-in, off by default): [`docs/examples/pgvector`](docs/examples/pgvector/README.md) has the migration, a `Document` model (`pgvector.Vector`) and a nearest-neighbor query to copy in; the template itself does not compile or depend on `pgvector-go`.
 
 ### Example: User Model
 ```go

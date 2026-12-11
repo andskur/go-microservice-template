@@ -169,6 +169,18 @@ make compose-restart
 
 En producción, ejecuta `<image> migrate up` como Job separado antes de arrancar la nueva versión.
 
+**Numeración de migraciones:** `000001`-`000003` son el esquema de ejemplo de la plantilla; `000002` y `000003`
+son el ejemplo de usuarios: un servicio que reemplaza la tabla de usuarios reemplaza ambas. Tras la primera
+sincronización, el servicio es dueño de la numeración en `db/migrations`. `000003` reescribe la tabla con un
+bloqueo `ACCESS EXCLUSIVE` y lee los valores antiguos como UTC (solo es correcto si el servidor usaba UTC); es una
+excepción de la plantilla. Un servicio real con datos usa expand/contract (columna nueva, backfill, cambio, borrar
+la antigua).
+
+Claves nuevas: `database.ssl_root_cert` (`DATABASE_SSL_ROOT_CERT`, bundle CA en PEM para `verify-ca`/`verify-full`,
+p. ej. RDS), `database.dial_timeout` (`5s`), `database.read_timeout` (`10s`), `database.write_timeout` (`5s`).
+Los logs del repositorio solo llevan el UUID del usuario, nunca el email. En CI, los tests de integración se
+ejecutan contra un servicio Postgres (migraciones up, `down -all`, up).
+
 **Tests de integración del repositorio**: solo se ejecutan si `TEST_DATABASE_URL` apunta a una base migrada:
 ```bash
 TEST_DATABASE_URL="postgres://dev:dev@localhost:5432/microservice_template_dev?sslmode=disable" \
@@ -376,7 +388,7 @@ Consulta [Guía de Desarrollo de Módulos](./docs/MODULE_DEVELOPMENT.md) para cr
 - Enums: ints tipados con `String()` y `UserStatusFromString()` insensible a mayúsculas/minúsculas; agrega conversiones proto/JWT más tarde si es necesario.
 - Ganchos: `BeforeAppendModel` (Bun) genera claves UUIDv7 y timestamps en INSERT, actualiza `UpdatedAt` en UPDATE y guarda enums como strings; `AfterScanRow` convierte strings de vuelta a enums.
 - Los timestamps son columnas `timestamptz` (migración `000003`); una lectura sin resultados devuelve `sql.ErrNoRows` envuelto.
-- pgvector (opcional, desactivado por defecto): `models.Document` muestra una columna `embedding vector(3)` con `github.com/pgvector/pgvector-go`; su migración está en `docs/examples/pgvector` y solo se aplica si la copias a `db/migrations`.
+- pgvector (opcional, desactivado por defecto): [`docs/examples/pgvector`](docs/examples/pgvector/README.md) contiene la migración, un modelo `Document` y una consulta de vecinos más cercanos para copiar; la plantilla no compila ni depende de `pgvector-go`.
 
 ### Ejemplo: Modelo Usuario
 ```go

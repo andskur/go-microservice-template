@@ -79,13 +79,29 @@ make migrate-drop
 - `000003_users_timestamptz` - Converts `users.created_at`/`updated_at` to `timestamptz` (existing values interpreted as UTC).
   Added as a new migration instead of editing `000002`, so databases that already applied `000002` pick it up.
 
-**`000002` and `000003` are the users example; replace both.** A service that replaces the users table
-deletes `000002_users_table` *and* `000003_users_timestamptz` (it alters `users`), then adds its own tables
-starting at `000002`.
+## Template migrations and your service
 
-**pgvector is opt-in.** No migration here creates the `vector` extension. The example migration for
-`models.Document` is in [`docs/examples/pgvector`](../../docs/examples/pgvector/README.md); copy it here
-to opt in.
+- **`000001`-`000003` are the template's example.** `000001` adds the `update_updated_at_column()` trigger
+  function that most tables reuse. **`000002` and `000003` are the users example; replace both.** A service
+  that replaces the users table deletes `000002_users_table` *and* `000003_users_timestamptz` (it alters
+  `users`), then adds its own tables starting at `000002`.
+- **After the first template sync, your service owns the numbering here.** Template sync is a plain
+  `git merge`, so a numbered file added by the template later would collide with your own `000004`
+  (golang-migrate refuses duplicate versions) and would change your schema. The template therefore keeps
+  optional examples out of the sequence, under `docs/examples/`, and does not add numbered migrations that
+  alter service tables. If a sync ever brings one in, renumber or delete it before deploying.
+- **`000003` is a template exception, not a pattern.** `ALTER COLUMN ... TYPE timestamptz` rewrites the table
+  under an `ACCESS EXCLUSIVE` lock: fine for the small example table, but it blocks reads and writes on a real
+  one. It also reads old `timestamp` values as UTC (`AT TIME ZONE 'UTC'`); values written by
+  `DEFAULT CURRENT_TIMESTAMP` used the session `TimeZone`, so this only holds if the server ran in UTC.
+  A service with data uses expand/contract: add a new column, backfill it, switch reads and writes, and drop
+  the old column in a later migration.
+- **pgvector is opt-in.** No migration here creates the `vector` extension. The example migration and model
+  are in [`docs/examples/pgvector`](../../docs/examples/pgvector/README.md); copy them in to opt in.
+- **Extensions** (`CREATE EXTENSION`) need privileges a service login usually lacks: create them in the
+  infrastructure / database bootstrap step; migrations only check `pg_extension`.
+- **CI** runs the migrations up, `down -all` and up again (`<binary> migrate up`) as a non-superuser that owns
+  its database, so a broken down migration or a privilege problem fails the pull request.
 
 Use `timestamptz` for all new timestamp columns. The docker-compose Postgres image is `pgvector/pgvector:0.8.1-pg16`
 (plain PostgreSQL 16 plus the extension, available but not installed).
