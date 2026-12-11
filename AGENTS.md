@@ -385,8 +385,8 @@ websocket:
   so transports see the provider; it stops after them (flushing their spans).
 - Transports get `SetTracing(app.tracingEnabled())`: HTTP adds `middlewares.Tracing` (otelhttp, outermost, health
   excluded; `public_endpoint` = new root span + drop baggage) + `middlewares.TraceRoute` builder (span name
-  `METHOD /route`); gRPC server adds `TracingOption()` (`tracing.GRPCServerHandler()`, health excluded); gRPC client
-  module adds `tracing.GRPCClientHandler()`. Disabled = nothing installed.
+  `METHOD /route`); gRPC server adds `TracingOption()` (`tracing.GRPCServerHandler()`, health excluded); every named gRPC
+  client (`grpc_clients.<name>`) adds `tracing.GRPCClientHandler()`. Disabled = nothing installed.
 - Privacy: otelhttp sees a scrubbed request copy (no query, client IP, forwarding/User-Agent headers); gRPC stats
   handlers are wrapped by `tracing.ScrubStatusMessages` (span status = code name only). Never put user input in gRPC
   status messages; recovery logs the panic type + stack, never the value.

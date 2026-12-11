@@ -16,8 +16,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/stats"
 
 	"microservice-template/config"
+	"microservice-template/internal/tracing"
 	"microservice-template/pkg/logger"
 )
 
@@ -30,10 +32,11 @@ var ErrNotInitialized = errors.New("grpc client not initialized")
 
 // Module implements module.Module for one named gRPC client connection.
 type Module struct {
-	config *config.GRPCClientConfig
-	conn   *grpc.ClientConn
-	name   string
-	mu     sync.RWMutex
+	config       *config.GRPCClientConfig
+	conn         *grpc.ClientConn
+	statsHandler stats.Handler // nil unless tracing is enabled
+	name         string
+	mu           sync.RWMutex
 }
 
 // NewModule creates the module for the client called name.
@@ -41,6 +44,20 @@ func NewModule(name string, cfg *config.GRPCClientConfig) *Module {
 	return &Module{
 		name:   name,
 		config: cfg,
+	}
+}
+
+// SetTracing enables OpenTelemetry client instrumentation: the connection gets
+// the otelgrpc client stats handler (client spans, W3C trace context
+// injection, status messages scrubbed from spans). When disabled no handler is
+// installed. Call before Init.
+func (m *Module) SetTracing(enabled bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.statsHandler = nil
+	if enabled {
+		m.statsHandler = tracing.GRPCClientHandler()
 	}
 }
 
@@ -77,7 +94,7 @@ func (m *Module) Init(ctx context.Context) error {
 		return fmt.Errorf("%s: address is required", m.Name())
 	}
 
-	opts, err := dialOptions(m.config)
+	opts, err := dialOptions(m.config, m.statsHandler)
 	if err != nil {
 		return fmt.Errorf("%s: %w", m.Name(), err)
 	}
@@ -94,8 +111,9 @@ func (m *Module) Init(ctx context.Context) error {
 }
 
 // dialOptions builds the connection options from the client config. It is the
-// single place where a client's transport credentials are set.
-func dialOptions(cfg *config.GRPCClientConfig) ([]grpc.DialOption, error) {
+// single place where a client's transport credentials are set. A non-nil
+// statsHandler (the tracing handler) is installed on the connection.
+func dialOptions(cfg *config.GRPCClientConfig, statsHandler stats.Handler) ([]grpc.DialOption, error) {
 	// TLS / mTLS per cfg.TLS with certificate reload; plaintext when disabled.
 	// Missing or invalid certificate files fail here, so at Init.
 	creds, err := transportCredentials(cfg.TLS)
@@ -128,6 +146,10 @@ func dialOptions(cfg *config.GRPCClientConfig) ([]grpc.DialOption, error) {
 			}
 		}
 		opts = append(opts, grpc.WithKeepaliveParams(kacp))
+	}
+
+	if statsHandler != nil {
+		opts = append(opts, grpc.WithStatsHandler(statsHandler))
 	}
 
 	return opts, nil
