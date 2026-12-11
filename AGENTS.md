@@ -16,13 +16,13 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - After rename: verify with `go build ./... && go test -race ./...`, `docker build .`, `./<new-binary> --version`.
 - For cross-compilation, override `GOOS`/`GOARCH` on make invocations.
 - Optimize size with `-w -s`; avoid removing if debug symbols needed locally.
-- Local stack helpers: `make compose-up`, `make compose-down`, `make compose-restart` (Postgres + migrations + Redis).
+- Local stack helpers: `make compose-up`, `make compose-down`, `make compose-restart` (Postgres + migrations + Redis + NATS + app).
 
 ## Testing guidance
 - Place tests alongside code (`*_test.go`).
 - Use table-driven tests for branches.
 - Avoid global state; reset viper changes in tests (use `t.Cleanup`).
-- Prefer `require`/`assert`? Not present; stick to stdlib `testing`.
+- Use stdlib `testing` only (no testify `require`/`assert`).
 - For CLI commands, test `cobra.Command` behaviors with `ExecuteC`.
 - For signal handling, use buffered channels and context where possible.
 - Keep tests hermetic; avoid network/filesystem unless tempdir.
@@ -32,7 +32,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 ## Linting & formatting
 - Use `gofmt` on all Go files; do not hand-format.
 - Golangci-lint v2 (version pinned in Makefile `GOLANGCI_LINT_VERSION`; `make lint` or `make lint-docker`). Config is checked in at `.golangci.yml` (v2 format) with extensive enables (errcheck, govet, staticcheck, revive, misspell, bodyclose, gosec, gocyclo, dupl, etc.).
-- Custom settings: gocyclo min-complexity 15; dupl threshold 100; nakedret max 30 lines; line-length 120; errcheck checks type assertions.
+- Custom settings: gocyclo min-complexity 15; dupl threshold 100; nakedret max 30 lines; errcheck checks type assertions (no line-length linter is enabled).
 - Test files exclude some linters (gocyclo, errcheck, dupl, gosec, goconst) per config.
 - Keep lines < 120 chars when reasonable; no trailing whitespace; unix line endings.
 
@@ -66,7 +66,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Use contexts for cancellation; propagate from CLI when adding long-running tasks.
 - For goroutines, ensure shutdown via channels/context and `sync.WaitGroup`.
 - Signal handling currently in `Serve`; avoid blocking forever without work.
-- Use buffered channel size 1 for os.Signal as present.
+- Signals are handled with `signal.NotifyContext` (SIGINT/SIGTERM/SIGQUIT) in `App.Serve`.
 - Close resources in `Stop`; make it idempotent.
 - Avoid global mutable singletons; inject dependencies into `App`.
 
@@ -100,17 +100,17 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Keep modules focused and single-purpose; make Init() idempotent.
 - Use goroutines in Start() for background work; respect context timeout in Stop().
 - HealthCheck() must be fast (< 2s); log all lifecycle events. It feeds the readiness probe (`/ready` on the health port), so check only this pod's own resources.
-- Models live in `internal/models` and stay pure (no DB hooks/tags) when DB is not in use; when database is enabled (Bun), models include Bun struct tags and hooks for UUID/status/timestamps.
+- Models live in `internal/models` and include Bun struct tags (`bun:"..."`) and hooks (`BeforeAppendModel`, `AfterScanRow`) for UUID/status/timestamps (no proto/API types).
 - See `docs/MODULE_DEVELOPMENT.md` for detailed guide.
 
 ### gRPC Module
 - Optional; enabled via `grpc.enabled=true` in config.
 - Config struct: `config.GRPCConfig` (`grpc.*` keys), defaults in `config/init.go`.
 - Module implementation: `internal/grpc/` (Init/Start/Stop/HealthCheck).
-- Handler registration is uncommented in `internal/grpc/module.go` (`registerHandlers`).
+- Handlers live in `internal/grpc/handlers/` and are registered in `internal/grpc/module.go` (`registerHandlers`).
 - Health: standard `grpc.health.v1` service registered automatically.
 - Middleware: logging + recovery (no Sentry). Logging at Info for requests, Error for failures.
-- Proto conversions live in `internal/grpc/` (keep models free of proto deps).
+- Proto conversions live in `internal/grpc/handlers/conversions.go` (keep models free of proto deps).
 - The bundled example API is `api/proto/userservice` (imported as `<module>/api/proto/userservice`). Shared protocols are added under `protocols/` via subtree and generated with a `go_package_prefix` override (`buf.gen.yaml`) so they import as `<module>/protocols/...`.
 
 ### Protobuf Workflow
@@ -118,7 +118,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
   - `make tools`: install pinned buf, protoc-gen-go, protoc-gen-go-grpc, swagger into `./bin` (automatic).
   - `make proto-setup PROTO_REPO=<url>`: add protocols as subtree at `protocols/` (clean working tree required).
   - `make proto-update`: update subtree.
-  - `make generate-proto` (aliases `proto-generate-all`, `buf-generate-all`): generate `api/proto` and `protocols/` (buf).
+  - `make generate-proto` (aliases `proto-generate-all`, `buf-generate-all`): generate `api/proto` and, when it contains `.proto` files, `protocols/` (buf).
   - `make proto-generate PROTO_PACKAGE=<name>`: generate `protocols/<name>` only (buf).
   - `make buf-lint`: lint protos with Buf.
   - `make buf-breaking`: check `protocols/` breaking changes vs main.
@@ -127,10 +127,10 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Generated files are ignored (.gitignore). Pull the shared protocols repo via subtree before generating.
 
 ### gRPC Handler Patterns
-- Implement handlers under `internal/grpc/` for your services.
+- Implement handlers under `internal/grpc/handlers/` for your services.
 - Depend on `service.IService`; validate inputs; return gRPC status errors.
 - Register services in `registerHandlers()`.
-- Add conversion helpers under `internal/grpc/` for model↔proto mappings.
+- Add conversion helpers under `internal/grpc/handlers/` for model↔proto mappings.
 
 ### gRPC Client Module
 - Named clients: one per peer service, configured under `grpc_clients.<name>.*` (env `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_WAITLIST_ADDRESS`). None by default; a declared client is enabled (set `enabled: false` to switch one off) and needs an `address`.
@@ -179,9 +179,9 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Module implementation: `internal/http/` (Init/Start/Stop/HealthCheck).
 - Uses go-swagger for spec-first API development (Swagger 2.0 format).
 - API spec: `api/swagger.yaml`; generated server code in `internal/http/server/` (gitignored).
-- Middleware chain (justinas/alice): Recovery → Logger → CORS → RateLimit → Handler.
-- Auth: JWT validation in `internal/http/auth/auth.go`; mock mode for local dev with `http.mock_auth=true`.
-- Handler pattern: struct with dependencies → `Handle(w http.ResponseWriter, r *http.Request)` method.
+- Middleware chain (justinas/alice): Recovery → Logger → CORS → RateLimit → PathAlias (`/health` → `/api/v1/health`) → go-swagger API.
+- Auth: `Auth.CheckAuth` in `internal/http/auth/auth.go` is wired as the go-swagger `api.JwtAuth` security handler; real JWT validation is a TODO (non-mock requests get 401); mock mode for local dev with `http.mock_auth=true`.
+- Handler pattern: struct with dependencies → go-swagger `Handle(params, principal) middleware.Responder` method.
 - Error mapping: service errors map to HTTP status (ErrNotFound → 404, ErrInvalidInput → 400, ErrRepositoryUnavailable → 503).
 - Model conversions: `internal/http/formatter/` package converts domain models ↔ API models (generated from swagger).
 - Health: `GET /api/v1/health` and the unversioned alias `GET /health` return 200, or 503 when any module's `HealthCheck` fails (via `module.Manager.HealthCheckAll`). Not rate limited.
@@ -198,23 +198,23 @@ No other AGENTS.md or Cursor/Copilot rules found.
 
 ### HTTP Handler Patterns
 - Implement handlers in `internal/http/handlers/` as structs with dependencies.
-- Handler struct pattern:
+- Handler struct pattern (see `internal/http/handlers/users.go`):
   ```go
-  type GetUserHandler struct {
-      service service.IService
-      log     *logrus.Logger
+  type GetUserByEmail struct {
+      service    service.IService
+      grpcClient grpcclient.IClient
   }
-  
-  func NewGetUserHandler(svc service.IService, log *logrus.Logger) *GetUserHandler {
-      return &GetUserHandler{service: svc, log: log}
+
+  func NewGetUserByEmail(svc service.IService, grpcClient grpcclient.IClient) *GetUserByEmail {
+      return &GetUserByEmail{service: svc, grpcClient: grpcClient}
   }
-  
-  func (h *GetUserHandler) Handle(w http.ResponseWriter, r *http.Request) {
-      // Extract params, validate, call service, convert response
+
+  func (h *GetUserByEmail) Handle(params users.GetUserByEmailParams, _ *models.User) middleware.Responder {
+      // Validate params, call service/client, return a generated responder
   }
   ```
-- Register handlers in `internal/http/module.go` → `setupRoutes()`.
-- Use `DefaultError(w, code, msg)` helper for error responses.
+- Register handlers in `internal/http/module.go` → `initAPI()` (e.g. `api.UsersGetUserByEmailHandler = handlers.NewGetUserByEmail(...)`).
+- Use `DefaultError(code, err, details)` to build the `*models.Error` payload for error responders.
 - Convert models with formatters: `formatter.UserToAPI(domainUser)` → API model.
 - Validate inputs; return 400 for invalid input, 404 for not found, 503 for service unavailable.
 - Log errors with context; use structured logging (logrus).
@@ -227,63 +227,63 @@ No other AGENTS.md or Cursor/Copilot rules found.
   - `service.ErrRepositoryUnavailable` → 503 Service Unavailable
   - Other errors → 500 Internal Server Error
 - Use `errors.Is()` to check error types; log internal errors, return generic messages to client.
-- Example handler error mapping:
+- Example handler error mapping (service-backed handler):
   ```go
   user, err := h.service.GetUserByEmail(ctx, email)
   if err != nil {
-      if errors.Is(err, service.ErrNotFound) {
-          DefaultError(w, http.StatusNotFound, "User not found")
-          return
+      switch {
+      case errors.Is(err, service.ErrNotFound):
+          return users.NewGetUserByEmailNotFound().
+              WithPayload(DefaultError(http.StatusNotFound, err, nil))
+      case errors.Is(err, service.ErrRepositoryUnavailable):
+          return users.NewGetUserByEmailServiceUnavailable().
+              WithPayload(DefaultError(http.StatusServiceUnavailable, err, nil))
+      default:
+          logger.Log().Errorf("get user by email: %v", err)
+          return users.NewGetUserByEmailInternalServerError().
+              WithPayload(DefaultError(http.StatusInternalServerError, errors.New("internal server error"), nil))
       }
-      if errors.Is(err, service.ErrRepositoryUnavailable) {
-          DefaultError(w, http.StatusServiceUnavailable, "Service temporarily unavailable")
-          return
-      }
-      h.log.Errorf("get user by email: %v", err)
-      DefaultError(w, http.StatusInternalServerError, "Internal server error")
-      return
   }
   ```
+- The bundled `GetUserByEmail` handler fetches from `grpcclient.IClient` and maps by error string (`invalid input` → 400, `not found` → 404, `unavailable`/`timeout` → 503, else 500).
 
 ### HTTP Authentication
-- JWT validation in `internal/http/auth/auth.go` via `Authenticate()` middleware.
-- Production: validates JWT signature, checks expiration, extracts claims (user ID, email, admin flag).
-- Development: use `http.mock_auth=true` to bypass validation (accepts any Bearer token).
-- Auth service integration: detailed TODO in `auth.go` for future external auth service integration.
-- Protected routes: apply `Authenticate()` middleware in handler chain.
-- Claims stored in request context; retrieve with `auth.GetUserID(r)`, `auth.GetEmail(r)`, `auth.IsAdmin(r)`.
+- `Auth.CheckAuth(token)` in `internal/http/auth/auth.go` is the go-swagger `jwt` security handler (`api.JwtAuth`); it strips the `Bearer ` prefix and returns the principal (`*models.User`) passed to handlers.
+- Real JWT/auth-service validation is not implemented yet (TODO in `auth.go`): without mock mode every protected request gets 401. `http.auth_service.*` keys are reserved for this and not read yet.
+- Development: use `http.mock_auth=true` to bypass validation (any token yields a fixed mock user).
+- Protected routes: declared in `api/swagger.yaml` via `security: [jwt: []]` (the health endpoint overrides it with `security: []`).
+- Admin check: `Auth.IsAdmin(email)` against `http.admin_emails`.
 
 ### HTTP Middleware
 - Recovery: catch panics, log stack trace, return 500.
-- Logger: log request method, path, duration, status code; Info for 2xx/3xx, Error for 4xx/5xx.
+- Logger: log request method, URI, status code, duration (always at Info).
 - CORS: configurable origins/methods/headers via `http.cors.*` config; preflight support.
 - RateLimit backends: `http.rate_limit.backend` = `memory` (default, per replica) or `redis` (shared; GCRA Lua script via the Redis module client, keys prefixed `http.rate_limit.redis.key_prefix`, default `rl:`; `redis.enabled` required, validated in Init). `http.rate_limit.fail_open` (default true) allows on Redis errors, else 503. HTTP `HealthCheck` never checks Redis (readiness reflects the pod; the redis module reports Redis). Code: `middlewares.NewRateLimiter` (`rate_limit*.go`).
 - Rate limit keys: per client IP and optional session id (`http.rate_limit.session.header|cookie`, both must allow) in the middleware (before auth), plus per user ID after auth via an `APIAuthorizer` wrapper (`internal/http/ratelimit.go`, 429/503 as go-openapi errors). Keys include the route: `http.rate_limit.routes.<name>` matched by `match: "METHOD /swagger/path"` or operationId; unlisted routes share the default `requests_per_sec`/`burst`. Register operationIds in `config.RateLimitRoutes()` so env vars bind. 429 sets `Retry-After`; `X-RateLimit-Limit`/`-Remaining` on limited responses.
 - Client IP: `internal/http/clientip` (reusable `Resolver`): TCP peer by default; `http.rate_limit.client_ip_header` (default empty; e.g. `Ali-Cdn-Real-Ip`, set explicitly only when the proxy overwrites it) only when the peer is in `http.rate_limit.trusted_proxies`; `X-Forwarded-For` (right-most untrusted hop) only with `http.rate_limit.trust_forwarded_for=true`. `trusted_proxies` without a header or `trust_forwarded_for` fails Init. Idle memory limiters evicted after `http.rate_limit.idle_ttl` once their bucket has refilled; health endpoints exempt.
-- Chain with justinas/alice: `alice.New(Recovery(), Logger(), CORS(), RateLimit()).Then(handler)`.
-- Add new middleware in `internal/http/middlewares/`; register in module's `setupRoutes()`.
+- PathAlias: rewrites `/health` to the versioned health path.
+- Chain with justinas/alice: `alice.New(Recovery(), Logger(), Cors(cfg), rateLimiter.Middleware(...), PathAlias(...)).Then(api.Serve(nil))`.
+- Add new middleware in `internal/http/middlewares/`; register in the module's `initAPI()`.
 
 ### HTTP Testing
-- Test handlers with mock service implementing `service.IService`.
-- Use `httptest.NewRecorder()` and `httptest.NewRequest()`.
+- Test handlers with mock service implementing `service.IService` and `mock.GRPCClient`; call `Handle(params, principal)` and assert on the returned responder type.
+- Use `httptest.NewRecorder()` and `httptest.NewRequest()` for middleware and module tests.
 - Table-driven tests for branches (success, not found, invalid input, service error).
 - Test middleware with chained handlers; verify headers, status codes, response bodies.
 - Test module lifecycle (Init/Start/Stop/HealthCheck) with mock config.
 - Run with `make test-http` or `go test ./internal/http/...`.
 - Example handler test:
   ```go
-  func TestGetUserHandler_Success(t *testing.T) {
-      mockSvc := &MockService{
-          GetUserByEmailFunc: func(ctx context.Context, email string) (*models.User, error) {
-              return &models.User{ID: uuid.Must(uuid.NewV4()), Email: email}, nil
+  func TestGetUserByEmail_Success(t *testing.T) {
+      grpcClient := &mock.GRPCClient{
+          GetUserByEmailFunc: func(_ context.Context, email string) (*domainmodels.User, error) {
+              return &domainmodels.User{UUID: uuid.Must(uuid.NewV4()), Email: email, Name: "Test"}, nil
           },
       }
-      handler := NewGetUserHandler(mockSvc, logger.Log())
-      req := httptest.NewRequest(http.MethodGet, "/users?email=test@example.com", nil)
-      w := httptest.NewRecorder()
-      handler.Handle(w, req)
-      if w.Code != http.StatusOK {
-          t.Errorf("expected 200, got %d", w.Code)
+      handler := NewGetUserByEmail(&mockService{}, grpcClient)
+      params := users.GetUserByEmailParams{Email: strfmt.Email("test@example.com")}
+      if _, ok := handler.Handle(params, &models.User{}).(*users.GetUserByEmailOK); !ok {
+          t.Fatal("expected *users.GetUserByEmailOK")
       }
   }
   ```
@@ -330,7 +330,7 @@ websocket:
 
 ### WebSocket Custom Handlers
 - Extend `HandleMessage()` in `internal/websocket/handlers.go` for custom message types.
-- Use `RegisterCustomHandler(msgType, handler)` for modular handler registration.
+- `RegisterCustomHandler(msgType, handler)` stores handlers run by `HandleCustomMessage`; `HandleMessage` does not dispatch to them by default (unknown types get an error), so route its `default` branch through `HandleCustomMessage` when using it.
 - Access service layer via `h.service` for business logic in handlers.
 - See `docs/WEBSOCKET_GUIDE.md` for detailed patterns.
 
@@ -465,22 +465,22 @@ websocket:
 
 ## Template Synchronization (for downstream repos)
 - One-time setup: `make template-setup` (adds `template` remote, fetches, creates `.template-version`).
-- Check updates: `make template-status`; summary diff: `make template-diff` (optionally with tag).
-- Sync updates: `make template-fetch` then `make template-sync` (optionally with tag ref).
+- Check updates: `make template-status`; summary diff: `make template-diff` (vs `template/main`; for a tag use `bash scripts/template-sync.sh diff <tag>`).
+- Sync updates: `make template-fetch` then `make template-sync` (for a tag use `bash scripts/template-sync.sh sync <tag>`).
 - After sync: resolve conflicts if any, run `make test`/`make build`, commit separately (e.g., `chore: sync from template vX.Y.Z`).
 - Likely conflict files: README.md, AGENTS.md, config/scheme.go, config/init.go, internal/application.go, Makefile.
 - Syncing past the named gRPC clients change: replace `GRPC_CLIENT_*` env with `GRPC_CLIENTS_USERS_*` (old keys still work, deprecated); `grpcclient.NewModule` now takes a name; `grpcclient.IClient` lost its lifecycle methods; the module/health key `grpc-client` became `grpc-client:users` (one `grpc-client:<name>` per client).
 
 ## CI/CD
 - Workflows: `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
-- CI: lint/test/build on PRs and `main` via `make lint`, `make test`, `make build`.
-- Release: reruns lint/test/build, computes the next semver tag `vX.Y.Z` from conventional commits (full messages, so `* feat: ...` lines in a squash body count; rules in `scripts/semver-bump.sh`, tests in `scripts/test-semver.sh`), creates the GitHub release on `main`, then (optional) pushes the image to `vars.REGISTRY`/`vars.REGISTRY_NAMESPACE` with `secrets.REGISTRY_USERNAME`/`REGISTRY_PASSWORD` under the same tag, and (optional) commits `image.tag` to a GitOps repo (`vars.DEPLOY_REPO`, `secrets.DEPLOY_TOKEN`, default path `staging/<service>/values.yaml`). Unconfigured steps skip with a notice. See README "Releases and images".
-- Branch protection recommended: require CI checks (`lint`, `test`, `build`) to pass before merging to `main` and limit direct pushes.
+- CI: on PRs and `main`: `make generate`, `go mod tidy` diff check, `make swagger-validate`, `make buf-lint`, `make lint`, `make test`, `make build`, `make vuln`; a separate job builds the Docker image (not pushed) and smoke-tests `/health`.
+- Release: on `main`, reruns generate/swagger-validate/lint/test/build/vuln, computes the next semver tag `vX.Y.Z` from conventional commits (full messages, so `* feat: ...` lines in a squash body count; rules in `scripts/semver-bump.sh`, tests in `scripts/test-semver.sh`), creates the GitHub release on `main`, then (optional) pushes the image to `vars.REGISTRY`/`vars.REGISTRY_NAMESPACE` with `secrets.REGISTRY_USERNAME`/`REGISTRY_PASSWORD` under the same tag, and (optional) commits `image.tag` to a GitOps repo (`vars.DEPLOY_REPO`, `secrets.DEPLOY_TOKEN`, default path `staging/<service>/values.yaml`). Unconfigured steps skip with a notice. See README "Releases and images".
+- Branch protection recommended: require the CI checks to pass before merging to `main` and limit direct pushes.
 
 ## Versioning
 - `Makefile` injects name/tag/commit/branch/remote/build date into `pkg/version` via ldflags.
 - `pkg/version` formats multi-line version output; handles unspecified values.
-- Protocols: source from `https://github.com/andskur/protocols-template.git` via subtree; generate locally with Buf or protoc.
+- Protocols: source from `https://github.com/andskur/protocols-template.git` via subtree; generate locally with Buf (`make generate-proto`; no `protoc` needed).
 
 ## Extending the template
 - Add config: update `config/scheme.go`, defaults in `config/init.go`, bind flags in `cmd/root`; test bindings.

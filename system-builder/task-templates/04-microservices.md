@@ -7,7 +7,8 @@ Template Steps (per service)
 2) Remove unused modules (explicit cleanup):
    - gRPC-only service (no HTTP):
      ```bash
-     rm -rf internal/http/ api/
+     rm -rf internal/http/ api/swagger.yaml  # keep api/proto/ while internal/grpc/handlers uses it
+     # Makefile: drop generate-api from the generate target
      rm -rf internal/grpcclient/ pkg/userservice/  # if not needed
      # Update internal/application.go: remove HTTP/grpcclient imports/registration
      go mod tidy
@@ -16,9 +17,9 @@ Template Steps (per service)
    - HTTP-only service (no gRPC server, no DB):
      ```bash
      rm -rf internal/grpc/
-     rm -rf internal/repository/  # if no DB
+     # Keep internal/repository/: the service package depends on it; it only registers when DATABASE_ENABLED=true
      # Keep internal/grpcclient/ if proxying to other services
-     # Update internal/application.go: remove gRPC server/repository registration
+     # Update internal/application.go: remove gRPC server registration
      go mod tidy
      make build
      ```
@@ -31,7 +32,7 @@ Template Steps (per service)
    - Implement ONLY RPCs/endpoints defined in the proto/swagger contract; remove unimplemented CRUD.
    - For go-swagger HTTP handlers: match generated signatures exactly (including `principal` arg and params types).
    - Avoid casting interfaces to concrete types; accept/pass interfaces end-to-end (improves mockability).
-   - If you change swagger security (e.g., remove global jwt), regenerate code; handler signatures may drop `principal` and tests/handlers must be updated. If `configure_api_*` exists, delete it before regeneration to avoid stale wiring.
+   - If you change swagger security (e.g., remove global jwt), regenerate code; handler signatures may drop `principal` and tests/handlers must be updated. `make generate-api` regenerates `internal/http/server` from scratch, so no stale `configure_*_api.go` remains.
    - Conversions proto ↔ domain ↔ API:
      - UUID bytes ↔ uuid.UUID: `uuid.FromBytes(pb.Uuid)` / `u.Bytes()`
      - Timestamps int64 ↔ time.Time: `time.Unix(pb.CreatedAt, 0)` / `t.Unix()`
