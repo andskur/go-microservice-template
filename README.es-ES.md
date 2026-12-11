@@ -237,6 +237,12 @@ make test-http           # Ejecutar pruebas del módulo HTTP
 - Las respuestas 429 incluyen `Retry-After`
 - Se limita por IP del cliente (y por sesión, si la hay) y, si la petición está autenticada, también por ID de usuario
 
+**Nota de migración (cambio incompatible): `X-Forwarded-For` ahora es opcional.** Antes se leía `X-Forwarded-For`
+siempre que `http.rate_limit.trusted_proxies` estaba configurado. Ahora solo se lee con
+`http.rate_limit.trust_forwarded_for: true` (env `HTTP_RATE_LIMIT_TRUST_FORWARDED_FOR=true`). Si configuras
+`trusted_proxies` y dependías de `X-Forwarded-For`, actívalo (o configura `http.rate_limit.client_ip_header`); si no,
+todos los clientes detrás del proxy comparten un mismo límite.
+
 Para una guía detallada de desarrollo HTTP que incluye agregar nuevos endpoints, autenticación y middleware, consulta [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).
 
 ### Configuración del cliente gRPC

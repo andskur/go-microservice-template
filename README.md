@@ -245,10 +245,16 @@ make test-http           # Run HTTP module tests
 - `http.rate_limit.fail_open` - When the Redis backend errors: `true` allows the request (default), `false` returns 503.
   The HTTP module health check never depends on Redis (the Redis module reports Redis health).
 - 429 responses carry `Retry-After` (seconds); limited responses carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`.
+  `X-RateLimit-Limit` reports the burst (max requests at once), not the sustained rate.
 - Keys: every request is limited per client IP (and per session id if any); authenticated requests are additionally
   limited per user ID, so a user cannot escape the limit by switching IPs. With `http.mock_auth=true` all requests
   share the mock user.
 - Health endpoints (`/health`, `/api/v1/health`) are never rate limited.
+
+**Migration note (breaking): `X-Forwarded-For` is now opt-in.** Earlier versions read `X-Forwarded-For` whenever
+`http.rate_limit.trusted_proxies` was set. Now it is read only with `http.rate_limit.trust_forwarded_for: true`
+(env `HTTP_RATE_LIMIT_TRUST_FORWARDED_FOR=true`). If you set `trusted_proxies` and relied on `X-Forwarded-For`, enable
+it (or configure `http.rate_limit.client_ip_header`), otherwise all clients behind the proxy share one bucket.
 
 For detailed HTTP development guide including adding new endpoints, authentication, and middleware, see [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).
 
