@@ -77,6 +77,15 @@ func initializeConfig(cmd *cobra.Command, cfg *config.Scheme) error {
 	viper.AutomaticEnv()
 	viper.AllowEmptyEnv(true)
 
+	// Named gRPC clients are map entries, which viper cannot discover from env
+	// on its own: register their keys from the file and GRPC_CLIENTS_* env.
+	if err := config.RegisterGRPCClients(os.Environ()); err != nil {
+		return fmt.Errorf("register grpc clients: %w", err)
+	}
+	if err := config.ValidateTLSKeys(os.Environ()); err != nil {
+		return fmt.Errorf("validate tls config: %w", err)
+	}
+
 	bindFlags(cmd)
 
 	if err := viper.BindPFlags(cmd.Flags()); err != nil {

@@ -543,11 +543,81 @@ func TestModule_Name(t *testing.T) {
 
 Modules are initialized, started, and stopped in the order they are registered. Plan your registration order based on dependencies:
 
+0. **Health port** (`internal/health`, when enabled) - registered first so it starts first and stops last
 1. **Infrastructure** (database, cache, queue) - no dependencies
 2. **Business Logic** (repositories, services) - depend on infrastructure
 3. **Transport** (HTTP, gRPC) - depend on business logic
 
 **Important**: Stop happens in **reverse order** (LIFO) to ensure proper cleanup.
+
+## Kubernetes Probes
+
+The health module (`internal/health`, `health.enabled` / `HEALTH_ENABLED`) serves the kubelet's probes on a plaintext port, `health.port` / `HEALTH_PORT` (default 8081). It's a separate `http.Server` from the HTTP API module, so probes keep working when gRPC and the HTTP API require mTLS. Only the kubelet talks to it: don't list the port in the Service.
+
+| Probe | Path | 200 when | 503 when |
+|-------|------|----------|----------|
+| liveness | `/health` | the process runs, including the shutdown drain | never (stops answering when the listener closes) |
+| readiness | `/ready` | every registered module's `HealthCheck` passes | any module fails, or shutdown has begun |
+
+`/ready` returns each module's status as JSON (`ok`, `failing`, `failing_exempt`) and never the error text; errors are logged at warn level.
+
+### What your HealthCheck means for readiness
+
+Your module's `HealthCheck` decides whether the pod gets traffic. Follow these rules:
+
+- **Check only this pod's own state**: its listener is serving, its own database answers, its consumer is connected. A failing check takes the pod out of the Service until it passes again.
+- **Never check upstream services.** If every caller of service B went unready when B is down, one outage would empty several Services at once. The gRPC client module reports healthy unless it's shut down; per-request timeouts and error mapping handle a down peer.
+- **Use a context and stay fast.** `/ready` gives all checks 2 seconds together; a check that runs out of time counts as failing.
+- **Tolerated dependencies are exempt.** If the pod still serves correctly while a dependency is down (e.g. Redis behind a fail-open rate limiter), implement `health.ReadinessExempter`:
+
+  ```go
+  // ReadinessExempt keeps a Redis outage from failing /ready: the rate
+  // limiter fails open. The status still shows in the /ready body.
+  func (m *Module) ReadinessExempt() bool { return true }
+  ```
+
+  Operators can also exempt a module by name without code: `health.readiness_exempt: [redis]` (env `HEALTH_READINESS_EXEMPT=redis`).
+
+### Shutdown order
+
+1. `App.Stop` calls `module.Manager.BeginShutdown()`: `/health` and `/ready` return 503 from here on.
+2. If `health.shutdown_delay` is set (e.g. `5s`), the app waits that long with every transport still serving, so the endpoints controller removes the pod before connections are refused.
+3. Modules stop in reverse registration order; the health module is registered first, so it stops last.
+
+In a module, `Manager.Stopping()` reports whether shutdown has begun.
+
+### Probe settings
+
+```yaml
+spec:
+  terminationGracePeriodSeconds: 40   # > shutdown_delay + 30s (modules get their own 30s to stop after the delay)
+  containers:
+    - name: app
+      env:
+        - { name: HEALTH_ENABLED, value: "true" }
+        - { name: HEALTH_PORT, value: "8081" }
+        - { name: HEALTH_SHUTDOWN_DELAY, value: "5s" }
+      ports:
+        - { name: health, containerPort: 8081 }   # not in the Service
+      startupProbe:
+        httpGet: { path: /health, port: health }
+        periodSeconds: 2
+        failureThreshold: 30
+      livenessProbe:
+        httpGet: { path: /health, port: health }
+        periodSeconds: 10
+        timeoutSeconds: 2
+        failureThreshold: 3
+      readinessProbe:
+        httpGet: { path: /ready, port: health }
+        periodSeconds: 5
+        timeoutSeconds: 2
+        failureThreshold: 2
+```
+
+- A `timeoutSeconds` of 2 is enough: module checks run concurrently with a 1s budget, and a check that hangs counts as failing (an exempt one still doesn't fail `/ready`).
+- Keep `HEALTH_SHUTDOWN_DELAY` at least one readiness `periodSeconds`, so the kubelet sees the 503.
+- The WebSocket module defaults to 8082, so it doesn't clash with the health port.
 
 ## Example: Database Module
 
@@ -1008,39 +1078,68 @@ func TestGetWidgetHandler(t *testing.T) {
 
 ## gRPC Client Module Pattern
 
-The gRPC client module enables HTTP handlers (or other transports) to fetch data from external gRPC microservices. Uses hybrid architecture: reusable client library in `pkg/` (proto types only) with module wrapper in `internal/` (conversions + lifecycle).
+The gRPC client module lets HTTP handlers, services or other transports call any number of peer gRPC services. Each peer is a **named client** configured under `grpc_clients.<name>` and becomes its own module `grpc-client:<name>` (one connection, its own lifecycle and health check). Callers fetch a typed client by name. For a domain-level API, a reusable client library in `pkg/` (proto types only) is wrapped in `internal/grpcclient/` (conversions).
 
 ### Architecture
 
 ```
-pkg/userservice/              # Pure gRPC client (proto only)
-├── interface.go             # IUserServiceClient (proto types)
-├── userservice.go           # Client implementation
-└── userservice_test.go      # Unit tests (optional)
+config/grpc_clients.go       # RegisterGRPCClients (env/file discovery), Scheme.EnabledGRPCClients
 
-internal/grpcclient/         # Module wrapper (domain types)
-├── interface.go             # IClient interface for testability
-├── module.go                # Lifecycle + domain methods
+internal/grpcclient/
+├── module.go                # Module: one named connection (Init/Start/Stop/HealthCheck, Conn)
+├── clients.go               # Clients (set of named modules) + generic Client[T] lookup
+├── users.go                 # UserClient: example domain client on the "users" connection
+├── interface.go             # IClient (domain methods of the user client) for mocking
 ├── conversions.go           # Proto ↔ internal/models
-├── module_test.go           # Lifecycle tests
-├── conversions_test.go      # Conversion tests
+├── *_test.go                # Lifecycle, lookup, conversions, calls against a local server
 └── mock/
-    └── mock.go              # Mock implementation for tests
+    └── mock.go              # mock.GRPCClient implements IClient for handler tests
+
+pkg/userservice/             # Pure gRPC client (proto only); NewFromConn uses a shared connection
 
 internal/http/
-├── module.go                # Receives grpcClient in constructor
+├── module.go                # Receives grpcclient.IClient in constructor
 └── handlers/
-    └── users.go             # Uses grpcClient for external data
+    └── users.go             # Uses it for external data
 ```
 
 ### Key Principles
 
-1. **Clean separation**: pkg has NO internal/ dependencies; works only with proto types
-2. **Module boundary**: conversions happen in internal/grpcclient; module exposes domain types
-3. **Interface-based**: IClient interface allows easy mocking and testing
-4. **HTTP integration**: HTTP module receives grpcClient; passes to handlers
-5. **Service independence**: service layer has NO external client dependencies
-6. **Handler flexibility**: handlers choose strategy (external, local, both)
+1. **One module per peer**: each named client has its own connection, Init/Stop and health check (`grpc-client:<name>` in `/health`)
+2. **Typed lookup by name**: `grpcclient.Client(clients, name, pb.NewXClient)` returns the generated stub type; unknown names fail with `ErrClientNotConfigured` at wiring time
+3. **Clean separation**: pkg has NO internal/ dependencies; works only with proto types
+4. **Module boundary**: conversions happen in internal/grpcclient; domain clients expose domain types
+5. **Interface-based**: transports depend on interfaces (generated stubs or IClient), never on `*grpcclient.Module`
+6. **Service independence**: the example service layer has NO external client dependencies (inject a stub when a service needs one)
+7. **Handler flexibility**: handlers choose strategy (external, local, both)
+
+### Configuration
+
+```yaml
+grpc_clients:
+  waitlist:
+    address: "waitlist:9090"     # required; declaring it switches the client on
+  oracle:
+    address: "oracle:9090"
+    timeout: "10s"               # default deadline for unary calls without one (default 30s)
+    keep_alive:
+      time: "10s"
+      timeout: "1s"
+      permit_without_stream: true
+  notifications:
+    address: "notifications:9090"
+    enabled: false               # declared but off
+```
+
+The same from env: `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_WAITLIST_ADDRESS`, `GRPC_CLIENTS_ORACLE_TIMEOUT`, `GRPC_CLIENTS_ORACLE_KEEP_ALIVE_TIME`, `GRPC_CLIENTS_NOTIFICATIONS_ENABLED`. Env overrides the file per field.
+
+How it works: viper only resolves env vars for keys it knows, and client names are map keys it cannot know in advance. `config.RegisterGRPCClients(os.Environ())` (called in `cmd/root` before `Unmarshal`) collects names from the file and from `GRPC_CLIENTS_*` env vars, and sets the per-client defaults for each name; `AutomaticEnv` then does the rest. Names must match `^[a-z][a-z0-9_]*$` and must not end in `_keep_alive` or `_tls` (ambiguous in env). An unknown field is a startup error (typo guard), both for a `GRPC_CLIENTS_*` var and for a key under `grpc_clients.<name>` in the config file; this includes the `tls.*` block. Only `grpc_clients` (and `grpc.tls` file keys) is checked this strictly. `Scheme.EnabledGRPCClients()` returns the enabled clients and checks that each has an address.
+
+Deprecated: the single `grpc_client.*` block still works; when enabled it is registered as the client `users` (`grpcclient.UsersClientName`) unless `grpc_clients.users` exists, and a deprecation warning is logged only when it is actually used. Its module name, and health check key, changes from `grpc-client` to `grpc-client:users`.
+
+`Clients` is immutable after `NewClients` and safe for concurrent use; each `Module` guards its connection with its own lock.
+
+TLS/mTLS: each client has its own `tls` block (`grpc_clients.<name>.tls.*`, plaintext by default); see [GRPC_GUIDE.md](./GRPC_GUIDE.md#tls-and-mtls).
 
 ### Implementation Steps
 
@@ -1091,223 +1190,68 @@ message CreateUserRequest {
 
 Generate: `make generate-proto`
 
-**Step 2: Create Pure Client (pkg)**
+**Step 2: Add the client to config**
+
+Nothing to code: set `GRPC_CLIENTS_USERS_ADDRESS=user-service:9090` (or `grpc_clients.users.address` in the config file). `registerGRPCClients` in `internal/application.go` creates, registers and initializes one `grpcclient.Module` per enabled client.
+
+**Step 3: Fetch a typed client by name**
+
+For a generated stub, no extra code is needed:
 
 ```go
-// pkg/userservice/interface.go
-package userservice
-
-import (
-    "context"
-    proto "microservice-template/api/proto/userservice"
-)
-
-// IUserServiceClient works with proto types only
-type IUserServiceClient interface {
-    UserByEmail(ctx context.Context, email string) (*proto.User, error)
-    UserByUUID(ctx context.Context, uuidBytes []byte) (*proto.User, error)
-    CreateUser(ctx context.Context, req *proto.CreateUserRequest) (*proto.User, error)
-    Close() error
+// internal/application.go, after the client modules are initialized
+waitlist, err := grpcclient.Client(app.grpcClients, "waitlist", waitlistv1.NewWaitlistServiceClient)
+if err != nil {
+    // ErrClientNotConfigured: not configured (treat as optional, or fail)
+    // ErrNotInitialized: fetched before Init
+    return fmt.Errorf("waitlist client: %w", err)
 }
+// waitlist is a waitlistv1.WaitlistServiceClient: pass it to the HTTP module, a service, ...
 ```
 
+Keep client names in constants next to the wiring (e.g. `const waitlistClient = "waitlist"`) so a typo is one place. The connection caps every unary call at the client's `timeout` (an earlier deadline on ctx is kept); streams are not limited.
+
+**Step 4 (optional): Domain client with conversions**
+
+When transports should see domain types instead of proto types, wrap the stub. The bundled example is `UserClient`, built on the pure client in `pkg/userservice/` over the named connection:
+
 ```go
-// pkg/userservice/userservice.go
-package userservice
+// internal/grpcclient/users.go
+const UsersClientName = config.LegacyGRPCClientName // "users"
 
-import (
-    "context"
-    "fmt"
-    "time"
-    
-    "google.golang.org/grpc"
-    "google.golang.org/grpc/keepalive"
-    proto "microservice-template/api/proto/userservice"
-)
-
-type Client struct {
-    addr    string
-    timeout time.Duration
-    conn    *grpc.ClientConn
-    client  proto.UserServiceClient
+type UserClient struct {
+    client userservice.IUserServiceClient
 }
 
-func New(address string, timeout time.Duration, kacp keepalive.ClientParameters) (IUserServiceClient, error) {
-    c := &Client{addr: address, timeout: timeout}
-    
-    conn, err := grpc.Dial(address, 
-        grpc.WithInsecure(),
-        grpc.WithKeepaliveParams(kacp))
+// NewUserClient has the shape grpcclient.Client expects.
+func NewUserClient(conn grpc.ClientConnInterface) *UserClient {
+    return &UserClient{client: userservice.NewFromConn(conn, 0)} // timeout from the connection
+}
+
+func (c *UserClient) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {
+    pbUser, err := c.client.UserByEmail(ctx, email)
     if err != nil {
-        return nil, fmt.Errorf("dial %s: %w", address, err)
+        return nil, mapError(err)
     }
-    
-    c.conn = conn
-    c.client = proto.NewUserServiceClient(conn)
-    return c, nil
-}
-
-func (c *Client) UserByEmail(ctx context.Context, email string) (*proto.User, error) {
-    ctx, cancel := context.WithTimeout(ctx, c.timeout)
-    defer cancel()
-    
-    req := &proto.EmailRequest{Email: email}
-    return c.client.GetUserByEmail(ctx, req)
-}
-
-func (c *Client) Close() error {
-    if c.conn != nil {
-        return c.conn.Close()
-    }
-    return nil
+    return UserFromProto(pbUser) // conversion at the boundary
 }
 ```
 
-**Step 3: Create Module Wrapper (internal)**
-
 ```go
-// internal/grpcclient/interface.go
-package grpcclient
-
-import (
-    "context"
-    "github.com/gofrs/uuid"
-    "microservice-template/internal/models"
-)
-
-// IClient defines interface for gRPC client operations
-// Enables easy mocking in tests
+// internal/grpcclient/interface.go: domain methods only, for mocking
 type IClient interface {
-    Name() string
-    Init(ctx context.Context) error
-    Start(ctx context.Context) error
-    Stop(ctx context.Context) error
-    HealthCheck(ctx context.Context) error
-    
     GetUserByEmail(ctx context.Context, email string) (*models.User, error)
     GetUserByUUID(ctx context.Context, userUUID uuid.UUID) (*models.User, error)
     CreateUser(ctx context.Context, user *models.User) (*models.User, error)
 }
 ```
 
-```go
-// internal/grpcclient/module.go
-package grpcclient
+Conversions live in `internal/grpcclient/conversions.go` (`UserFromProto`, `UserStatusToProto`, ...).
 
-import (
-    "context"
-    "fmt"
-    "time"
-    
-    "microservice-template/config"
-    "microservice-template/internal/models"
-    "microservice-template/pkg/userservice"
-)
-
-type Module struct {
-    config *config.GRPCClientConfig
-    client userservice.IUserServiceClient
-}
-
-func NewModule(cfg *config.GRPCClientConfig) *Module {
-    return &Module{config: cfg}
-}
-
-func (m *Module) Init(ctx context.Context) error {
-    timeout, _ := time.ParseDuration(m.config.Timeout)
-    kaTime, _ := time.ParseDuration(m.config.KeepAlive.Time)
-    kaTimeout, _ := time.ParseDuration(m.config.KeepAlive.Timeout)
-    
-    kacp := keepalive.ClientParameters{
-        Time:                kaTime,
-        Timeout:             kaTimeout,
-        PermitWithoutStream: m.config.KeepAlive.PermitWithoutStream,
-    }
-    
-    client, err := userservice.New(m.config.Address, timeout, kacp)
-    if err != nil {
-        return fmt.Errorf("create client: %w", err)
-    }
-    
-    m.client = client
-    return nil
-}
-
-func (m *Module) Stop(ctx context.Context) error {
-    if m.client != nil {
-        return m.client.Close()
-    }
-    return nil
-}
-
-// Expose domain-model methods
-func (m *Module) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {
-    pbUser, err := m.client.UserByEmail(ctx, email)
-    if err != nil {
-        return nil, mapError(err)
-    }
-    return UserFromProto(pbUser)  // Conversion at boundary
-}
-```
-
-```go
-// internal/grpcclient/conversions.go
-package grpcclient
-
-import (
-    "fmt"
-    "time"
-    "github.com/gofrs/uuid"
-    "microservice-template/internal/models"
-    proto "microservice-template/api/proto/userservice"
-)
-
-func UserFromProto(pb *proto.User) (*models.User, error) {
-    userUUID, err := uuid.FromBytes(pb.Uuid)
-    if err != nil {
-        return nil, fmt.Errorf("parse uuid: %w", err)
-    }
-    
-    status, err := UserStatusFromProto(pb.Status)
-    if err != nil {
-        return nil, fmt.Errorf("parse status: %w", err)
-    }
-    
-    return &models.User{
-        UUID:      userUUID,
-        Email:     pb.Email,
-        Name:      pb.Name,
-        Status:    status,
-        CreatedAt: time.Unix(pb.CreatedAt, 0),
-        UpdatedAt: time.Unix(pb.UpdatedAt, 0),
-    }, nil
-}
-
-func UserStatusToProto(status models.UserStatus) proto.UserStatus {
-    switch status {
-    case models.UserActive:
-        return proto.UserStatus_USER_STATUS_ACTIVE
-    case models.UserDeleted:
-        return proto.UserStatus_USER_STATUS_DELETED
-    default:
-        return proto.UserStatus_USER_STATUS_UNSPECIFIED
-    }
-}
-```
-
-**Step 4: Create Mock for Testing**
+**Step 5: Mock and HTTP module**
 
 ```go
 // internal/grpcclient/mock/mock.go
-package mock
-
-import (
-    "context"
-    "github.com/gofrs/uuid"
-    "microservice-template/internal/grpcclient"
-    "microservice-template/internal/models"
-)
-
 type GRPCClient struct {
     GetUserByEmailFunc func(ctx context.Context, email string) (*models.User, error)
     GetUserByUUIDFunc  func(ctx context.Context, userUUID uuid.UUID) (*models.User, error)
@@ -1315,42 +1259,17 @@ type GRPCClient struct {
 }
 
 var _ grpcclient.IClient = (*GRPCClient)(nil)
-
-func (m *GRPCClient) Name() string { return "mock-grpc-client" }
-func (m *GRPCClient) Init(ctx context.Context) error { return nil }
-func (m *GRPCClient) Start(ctx context.Context) error { return nil }
-func (m *GRPCClient) Stop(ctx context.Context) error { return nil }
-func (m *GRPCClient) HealthCheck(ctx context.Context) error { return nil }
-
-func (m *GRPCClient) GetUserByEmail(ctx context.Context, email string) (*models.User, error) {
-    if m.GetUserByEmailFunc != nil {
-        return m.GetUserByEmailFunc(ctx, email)
-    }
-    return nil, nil
-}
 ```
 
-**Step 5: Update HTTP Module**
+Generated stubs are interfaces too (`waitlistv1.WaitlistServiceClient`), so handlers that take a stub are tested with a small fake of that interface.
 
 ```go
 // internal/http/module.go
-type Module struct {
-    config     *config.HTTPConfig
-    service    service.IService
-    grpcClient grpcclient.IClient  // Interface, not concrete type
-    // ...
-}
-
 func NewModule(cfg *config.HTTPConfig, svc service.IService, grpcClient grpcclient.IClient) *Module {
-    return &Module{
-        config:     cfg,
-        service:    svc,
-        grpcClient: grpcClient,
-    }
+    return &Module{config: cfg, service: svc, grpcClient: grpcClient}
 }
 
 func (m *Module) initAPI() error {
-    // Pass grpcClient to handlers
     api.UsersGetUserByEmailHandler = handlers.NewGetUserByEmail(m.service, m.grpcClient)
     return nil
 }
@@ -1408,63 +1327,55 @@ func (h *GetUserByEmail) Handle(params users.GetUserByEmailParams, _ *models.Use
 **Step 7: Register in Application**
 
 ```go
-// internal/application.go
+// internal/application.go (abridged)
 func (app *App) registerModules() error {
-    // 1. Infrastructure: Repository
-    var repoModule *repository.Module
-    if app.config.Database != nil && app.config.Database.Enabled {
-        repoModule = repository.NewModule(app.config.Database)
-        app.modules.Register(repoModule)
+    // 1. Infrastructure: Repository (optional)
+    // ...
+
+    // 2. Infrastructure: named gRPC clients, one module per client
+    if err := app.registerGRPCClients(); err != nil {
+        return err
     }
-    
-    // 2. Infrastructure: gRPC Client
-    var grpcClientModule *grpcclient.Module
-    if app.config.GRPCClient != nil && app.config.GRPCClient.Enabled {
-        grpcClientModule = grpcclient.NewModule(app.config.GRPCClient)
-        app.modules.Register(grpcClientModule)
-    }
-    
-    // 3. Business logic: Service (uses repository provider pattern)
-    var repoProvider service.RepositoryProvider
-    if repoModule != nil {
-        repoProvider = repoModule  // repoModule implements RepositoryProvider
-    }
-    svcModule := service.NewModule(repoProvider)
-    app.modules.Register(svcModule)
-    
-    // Initialize infrastructure and business logic modules
-    ctx := context.Background()
-    if repoModule != nil {
-        if err := repoModule.Init(ctx); err != nil {
-            return fmt.Errorf("init repository module: %w", err)
+
+    // 3. Business logic: Service
+    // ...
+
+    // Initialize infrastructure first (clients included) so transports can use them
+    for _, clientModule := range app.grpcClients.Modules() {
+        if err := clientModule.Init(ctx); err != nil {
+            return fmt.Errorf("init grpc client %q: %w", clientModule.ClientName(), err)
         }
     }
-    if grpcClientModule != nil {
-        if err := grpcClientModule.Init(ctx); err != nil {
-            return fmt.Errorf("init grpc client module: %w", err)
-        }
-    }
-    if err := svcModule.Init(ctx); err != nil {
-        return fmt.Errorf("init service module: %w", err)
-    }
-    
-    // Capture service instance after initialization
-    app.svc = svcModule.Service()
-    
-    // 4. Transport: HTTP (receives both service and grpcClient)
+    // ...
+
+    // 4. Transport: HTTP gets the "users" client if configured. Pass a nil
+    // interface, not a typed nil, when it is not.
     if app.config.HTTP != nil && app.config.HTTP.Enabled {
-        httpModule := httpmod.NewModule(app.config.HTTP, app.svc, grpcClientModule)
-        app.modules.Register(httpModule)
-        
-        // Initialize HTTP module
-        if err := httpModule.Init(ctx); err != nil {
-            return fmt.Errorf("init http module: %w", err)
+        var usersClient grpcclient.IClient
+        if users, err := grpcclient.Client(app.grpcClients, grpcclient.UsersClientName,
+            grpcclient.NewUserClient); err == nil {
+            usersClient = users
         }
+        httpModule := httpmod.NewModule(app.config.HTTP, app.svc, usersClient)
+        // register + init ...
     }
-    
+    return nil
+}
+
+func (app *App) registerGRPCClients() error {
+    cfgs, err := app.config.EnabledGRPCClients()
+    if err != nil {
+        return fmt.Errorf("grpc clients config: %w", err)
+    }
+    app.grpcClients = grpcclient.NewClients(cfgs)
+    for _, clientModule := range app.grpcClients.Modules() { // sorted by name
+        app.modules.Register(clientModule)
+    }
     return nil
 }
 ```
+
+`App.GRPCClients()` exposes the set for wiring code elsewhere.
 
 **Step 8: Test with Mock**
 
@@ -1524,7 +1435,7 @@ user := mergeUserData(externalUser, localUser)
 
 ### Error Handling
 
-**Module maps gRPC errors:**
+**Domain client maps gRPC errors:**
 ```go
 func mapError(err error) error {
     if strings.Contains(err.Error(), "not found") {
@@ -1560,21 +1471,27 @@ default:
 5. **Service independence**: Service has no external dependencies
 6. **Graceful degradation**: Return 503 when external service unavailable
 7. **Error context**: Wrap errors with operation context
-8. **Timeout management**: Per-request timeouts + keep-alive
-9. **Testing**: Mock interfaces at each layer
+8. **Timeout management**: per-client upper limit for unary calls + keep-alive; set an earlier deadline on ctx when a call needs a shorter one
+9. **Health**: a client is unhealthy only when not initialized or shut down, not while the peer is unreachable (one peer down must not take this service out of rotation)
+10. **Testing**: Mock interfaces at each layer; lifecycle and lookup tests can dial a local `grpc.NewServer()` on `127.0.0.1:0`
 
-### Configuration Example
+## NATS JetStream Module Pattern
 
-```yaml
-grpc_client:
-  enabled: true
-  address: "user-service:9090"
-  timeout: "30s"
-  keep_alive:
-    time: "10s"
-    timeout: "1s"
-    permit_without_stream: true
-```
+`internal/nats` is an infrastructure module with background workers:
+
+- Registered in `registerNATS` (before the service) and exposed via `app.NATS()` (nil when disabled); inject it
+  (or the `nats.Publisher` interface) into services/transports through constructors.
+- `Init` connects and creates/updates streams and consumers idempotently; `Start` runs one `Consume` loop per
+  worker for handlers registered with `RegisterHandler` (must happen before `Start`).
+- `EnsureStream` / `EnsureConsumer` expose the same idempotent setup for streams and consumers built from a
+  service's own config (call them after `Init`, consumers before `Start`).
+- `HealthCheck` reflects the module's own state (not initialized / connection closed), not a temporary
+  reconnect; `Ping(ctx)` checks server reachability separately.
+- `Stop` stops consuming, waits for in-flight handlers with a `sync.WaitGroup` bounded by the stop context,
+  cancels the handler context if it expires, then drains the connection.
+- Tests use an embedded `nats-server` with JetStream (`StoreDir: t.TempDir()`, random port).
+
+See [NATS_GUIDE.md](./NATS_GUIDE.md).
 
 ## Troubleshooting
 
@@ -1584,6 +1501,7 @@ grpc_client:
 - Check logs for initialization errors
 
 ### Module fails health check
+- `curl localhost:8081/ready` (health port) lists each module's status; the log has the error
 - Ensure dependencies are available
 - Check resource connectivity (database, cache, etc.)
 - Verify timeout is sufficient (< 2s)

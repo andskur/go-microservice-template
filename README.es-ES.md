@@ -54,6 +54,7 @@ go-microservice-template/
 ├── internal/
 │   ├── application.go          # Conexión de App + registro de módulos
 │   ├── grpc/                   # Módulo gRPC (servidor, interceptores)
+│   ├── health/                 # Puerto de salud en texto plano (sondas de Kubernetes)
 │   ├── http/                   # Módulo HTTP (manejadores, middleware, autenticación)
 │   ├── module/                 # Interfaz/gestor de módulos
 │   ├── redis/                  # Módulo cliente Redis (opcional)
@@ -85,9 +86,11 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Servicio | Orquestador de lógica de negocio (deps opcionales) | n/a | ✅ Implementado (siempre registrado; repositorio opcional) |
 | HTTP | Servidor API REST HTTP con Swagger/OpenAPI | `http` | ✅ Implementado (habilitado cuando `http.enabled` es true) |
 | Servidor gRPC | Servidor API gRPC | `grpc` | ✅ Implementado (habilitado cuando `grpc.enabled` es true) |
-| Cliente gRPC | Cliente de servicio externo para comunicación entre microservicios | `grpc_client` | ✅ Implementado (habilitado cuando `grpc_client.enabled` es true) |
+| Clientes gRPC | Clientes con nombre para llamar a servicios pares, un módulo por cliente | `grpc_clients.<nombre>` | ✅ Implementado (ninguno por defecto; un cliente se activa al definir su dirección) |
 | WebSocket | Servidor WebSocket con pub/sub y gestión de salas | `websocket` | ✅ Implementado (habilitado cuando `websocket.enabled` es true) |
 | Redis | Cliente Redis (go-redis v9) inyectado en servicio y HTTP | `redis` | ✅ Implementado (habilitado cuando `redis.enabled` es true) |
+| NATS JetStream | Trabajos y eventos: streams, publicador con reintentos, workers con consumidores pull durables | `nats` | ✅ Implementado (habilitado cuando `nats.enabled` es true) |
+| Puerto de salud | Sondas liveness/readiness en texto plano para Kubernetes | `health` | ✅ Implementado (habilitado cuando `health.enabled` es true) |
 
 ### Habilitar módulos
 
@@ -249,30 +252,44 @@ Para una guía detallada de desarrollo HTTP que incluye agregar nuevos endpoints
 
 ### Configuración del cliente gRPC
 
-El módulo de cliente gRPC habilita la comunicación con microservicios gRPC externos. Los manejadores HTTP usan el cliente para obtener datos de servicios externos, haciendo esta plantilla ideal para patrones de gateway/BFF (Backend para Frontend).
+El módulo de cliente gRPC permite que un servicio llame a varios servicios gRPC pares, cada uno mediante un **cliente con nombre** (por ejemplo, un gateway que llama a `waitlist`, `oracle` y `notifications`). Los manejadores HTTP o los servicios obtienen un cliente tipado por su nombre, lo que hace esta plantilla ideal para patrones de gateway/BFF (Backend para Frontend).
 
 **Resumen de arquitectura:**
-- **Enfoque híbrido**: Cliente gRPC puro en `pkg/userservice/` (solo tipos proto) + envoltorio de módulo en `internal/grpcclient/` (conversiones + ciclo de vida)
-- **Integración HTTP**: Los manejadores HTTP reciben grpcClient como dependencia y lo usan para obtener datos de servicios externos
+- **Un módulo por cliente**: cada cliente en `grpc_clients.<nombre>` es su propio módulo `grpc-client:<nombre>` (una conexión, su propio Init/Stop y health check en el gestor de módulos y en `/health`).
+- **Búsqueda tipada por nombre**: `grpcclient.Client(app.GRPCClients(), "waitlist", waitlistv1.NewWaitlistServiceClient)` devuelve un `waitlistv1.WaitlistServiceClient` sobre la conexión de ese cliente, o `grpcclient.ErrClientNotConfigured`.
+- **Cliente de dominio de ejemplo**: `grpcclient.UserClient` envuelve el cliente puro de `pkg/userservice/` (solo tipos proto) y convierte a `internal/models`; el ejemplo HTTP usa el cliente llamado `users`.
 - **Independencia del servicio**: La capa de servicio permanece enfocada únicamente en la lógica de negocio local
 
-**Habilitar cliente gRPC:**
+**Habilitar clientes** (desactivados por defecto; definir una dirección activa el cliente):
 ```bash
-export GRPC_CLIENT_ENABLED=true
-export GRPC_CLIENT_ADDRESS="user-service:9090"
-export GRPC_CLIENT_TIMEOUT="30s"
+export GRPC_CLIENTS_WAITLIST_ADDRESS="waitlist:9090"
+export GRPC_CLIENTS_ORACLE_ADDRESS="oracle:9090"
+export GRPC_CLIENTS_ORACLE_TIMEOUT="10s"
 
 # Ejecutar el servicio
 make run
 ```
 
-**Opciones de configuración:**
-- `grpc_client.enabled` - Habilitar/deshabilitar cliente (predeterminado: false)
-- `grpc_client.address` - Dirección del servicio externo (predeterminado: "localhost:9090")
-- `grpc_client.timeout` - Timeout de solicitud (predeterminado: "30s")
-- `grpc_client.keep_alive.time` - Intervalo de ping keep-alive (predeterminado: "10s")
-- `grpc_client.keep_alive.timeout` - Timeout keep-alive (predeterminado: "1s")
-- `grpc_client.keep_alive.permit_without_stream` - Enviar pings sin streams (predeterminado: true)
+**Opciones de configuración** (por cliente; env `GRPC_CLIENTS_<NOMBRE>_<CAMPO>`):
+- `grpc_clients.<nombre>.address` - Dirección del par (obligatoria)
+- `grpc_clients.<nombre>.enabled` - Desactivar un cliente declarado con `false` (predeterminado: true)
+- `grpc_clients.<nombre>.timeout` - Deadline por defecto para llamadas unarias sin deadline (predeterminado: "30s"; "0s" = ninguno)
+- `grpc_clients.<nombre>.keep_alive.time` - Intervalo de ping keep-alive (predeterminado: "10s")
+- `grpc_clients.<nombre>.keep_alive.timeout` - Timeout keep-alive (predeterminado: "1s")
+- `grpc_clients.<nombre>.keep_alive.permit_without_stream` - Enviar pings sin streams (predeterminado: true)
+
+Los nombres usan minúsculas, dígitos y `_`, empiezan por una letra y no terminan en `_keep_alive` ni en `_tls`. Un campo desconocido detiene el arranque con un error, tanto en env (`GRPC_CLIENTS_*`) como en el archivo de configuración (`grpc_clients.<nombre>.*`). Las conexiones son sin TLS salvo que se active `tls.enabled` (ver TLS / mTLS).
+
+**Migración desde `grpc_client`:** el bloque único `grpc_client.*` sigue funcionando pero está obsoleto: si está habilitado se registra como el cliente `users` (salvo que exista `grpc_clients.users`). Sustituye `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` por `GRPC_CLIENTS_USERS_ADDRESS=x`. En código, `grpcclient.NewModule(cfg)` pasa a ser `grpcclient.NewModule(nombre, cfg)` e `grpcclient.IClient` ya no incluye métodos de ciclo de vida. El nombre del módulo, que también es la clave del health check, pasa de `grpc-client` a `grpc-client:users` (uno `grpc-client:<nombre>` por cliente). Detalles en el README en inglés.
+
+**TLS / mTLS:** el texto plano es el predeterminado. El servidor (`grpc.tls`), `grpc_client.tls` y cada
+`grpc_clients.<nombre>.tls` aceptan `enabled` (false), `cert_file`, `key_file`, `ca_file`,
+`require_client_cert` (solo servidor, true; requiere `ca_file`), `server_name` (solo clientes) y
+`reload_interval` ("30s"). Los certificados y el bundle de CA se recargan desde disco cuando cambian
+(rotación de cert-manager), sin reiniciar. TLS 1.2 como mínimo; una configuración inválida o una clave
+desconocida (en el archivo o en `GRPC_TLS_*` / `GRPC_CLIENT_TLS_*` / `GRPC_CLIENTS_*`) falla al arrancar.
+Con mTLS, las sondas de Kubernetes usan el puerto de salud en texto plano (`HEALTH_PORT`, `/health`, `/ready`). Variables: `GRPC_TLS_ENABLED`, `GRPC_TLS_CERT_FILE`, `GRPC_CLIENTS_<NOMBRE>_TLS_CA_FILE`, etc.
+Detalles en [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
 
 **Patrones de integración de manejadores:**
 
@@ -302,8 +319,7 @@ user, err := h.grpcClient.GetUserByEmail(ctx, email)
 # Requiere user-service externo ejecutándose en la dirección configurada
 export HTTP_ENABLED=true
 export HTTP_MOCK_AUTH=true
-export GRPC_CLIENT_ENABLED=true
-export GRPC_CLIENT_ADDRESS="user-service:9090"
+export GRPC_CLIENTS_USERS_ADDRESS="user-service:9090"
 
 make run
 
@@ -313,7 +329,7 @@ curl -H "Authorization: Bearer test-token" \
 ```
 
 **Manejo de errores:**
-- Devuelve **503 Service Unavailable** cuando grpcClient no está configurado
+- Devuelve **503 Service Unavailable** cuando el cliente `users` no está configurado
 - Mapea errores gRPC: `not found` → 404, `invalid input` → 400, `unavailable` → 503
 
 Para una guía detallada de desarrollo gRPC que incluye agregar nuevos servicios y definiciones proto, consulta [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md).
@@ -326,7 +342,7 @@ El módulo WebSocket proporciona comunicación bidireccional en tiempo real con 
 ```bash
 export WEBSOCKET_ENABLED=true
 export WEBSOCKET_HOST=0.0.0.0
-export WEBSOCKET_PORT=8081
+export WEBSOCKET_PORT=8082
 
 # Ejecutar el servicio
 make run
@@ -335,7 +351,7 @@ make run
 **Opciones de configuración:**
 - `websocket.enabled` - Habilitar/deshabilitar servidor WebSocket (predeterminado: false)
 - `websocket.host` - Host del servidor (predeterminado: 0.0.0.0)
-- `websocket.port` - Puerto del servidor (predeterminado: 8081)
+- `websocket.port` - Puerto del servidor (predeterminado: 8082)
 - `websocket.max_message_size` - Tamaño máximo de mensaje en bytes (predeterminado: 512000)
 - `websocket.limits.max_connections` - Límite global de conexiones (predeterminado: 0 = ilimitado)
 - `websocket.limits.max_connections_per_room` - Límite por sala (predeterminado: 0 = ilimitado)
@@ -346,7 +362,7 @@ make run
 npm install -g wscat
 
 # Conectar
-wscat -c ws://localhost:8081/ws
+wscat -c ws://localhost:8082/ws
 
 # Suscribirse a una sala
 > {"type":"subscribe","room":"notifications"}
@@ -368,7 +384,7 @@ wscat -c ws://localhost:8081/ws
 
 **Endpoint de salud:**
 ```bash
-curl http://localhost:8081/health
+curl http://localhost:8082/health
 # Devuelve: {"status":"healthy","clients":5,"rooms":2}
 ```
 
@@ -386,6 +402,57 @@ Claves: `redis.address` (`localhost:6379`), `redis.username`, `redis.password`, 
 (`0` = valor por defecto de go-redis), `redis.min_idle_conns` (`0`), `redis.dial_timeout` (`5s`), `redis.read_timeout`
 (`3s`), `redis.write_timeout` (`3s`), `redis.tls.enabled` (`false`), `redis.tls.ca_file`, `redis.tls.server_name`, `redis.require_on_start` (`true`).
 Las variables de entorno siguen el patrón `REDIS_TLS_CA_FILE`. Consulta la tabla completa en [README.md](./README.md#redis-setup).
+
+### Configuración de NATS JetStream
+
+Módulo opcional para trabajos en segundo plano y eventos (`internal/nats`, deshabilitado por defecto; `NATS_ENABLED=true`,
+`NATS_URL=nats://localhost:4222`). Servidor local: `docker compose up -d nats`. En `Init` crea o actualiza los streams y
+consumidores durables definidos en el archivo de configuración (`nats.streams`, `nats.consumers`). `Publish` espera el ack
+del stream, reintenta con backoff y usa `Nats-Msg-Id` para deduplicar. `RegisterHandler` ejecuta workers: `nil` → Ack,
+error → Nak con retraso, `nats.Permanent(err)` o `max_deliver` alcanzado → Term. El contexto de trazas viaja en las
+cabeceras. Publicar después del commit puede perder el evento si el proceso muere entre ambos; usa un outbox
+transaccional si importa. Los mensajes llevan solo ids; el worker carga el resto de la base de datos. `EnsureStream` y
+`EnsureConsumer` crean streams y consumidores desde claves de configuración propias del servicio. El health check
+refleja solo el estado propio del módulo (falla antes de `Init` o con la conexión cerrada, no durante una reconexión);
+`Ping(ctx)` comprueba si el servidor responde. Usa un solo método de autenticación (preferible `creds_file`); TLS con
+`NATS_TLS_CA_FILE`, `NATS_TLS_CERT_FILE` y `NATS_TLS_KEY_FILE`. Las URLs se registran sin credenciales. Detalles y todas las claves en [docs/NATS_GUIDE.md](./docs/NATS_GUIDE.md).
+
+### Puerto de salud (sondas de Kubernetes)
+
+Un pequeño servidor HTTP en texto plano solo para las sondas liveness y readiness del kubelet. Tiene su propio `http.Server`, separado del módulo HTTP de la API, así que las sondas siguen funcionando cuando gRPC y la API HTTP usan mTLS (el kubelet no presenta certificado de cliente). No sirve nada más: **no pongas este puerto en el Service de Kubernetes.**
+
+```bash
+export HEALTH_ENABLED=true
+export HEALTH_PORT=8081       # predeterminado
+make run
+
+curl -i http://localhost:8081/health   # liveness
+curl -i http://localhost:8081/ready    # readiness
+```
+
+| Endpoint | 200 cuando | 503 cuando |
+|----------|------------|------------|
+| `GET /health` (liveness) | el proceso está en marcha, también durante el drenaje del apagado | nunca (deja de responder cuando se cierra el listener, lo último del apagado) |
+| `GET /ready` (readiness) | el `HealthCheck` de cada módulo pasa | un módulo falla, o empezó el apagado |
+
+El cuerpo es un JSON pequeño con el estado de cada módulo y sin detalles de errores (esos van al log).
+
+Readiness refleja **el estado del propio pod**, nunca la salud de los servicios externos: el cliente gRPC informa sano salvo que esté cerrado, así que la caída de un par no saca de rotación a quienes lo llaman. Un módulo cuya caída no debe fallar `/ready` (p. ej. Redis detrás de un rate limiter fail-open) puede implementar `ReadinessExempter` o listarse en `health.readiness_exempt`: su estado aparece como `failing_exempt`, pero `/ready` sigue en 200.
+
+El módulo de salud se registra primero: **arranca el primero y se detiene el último**. Al apagar, `/ready` pasa a 503 antes de detener cualquier otro módulo; con `health.shutdown_delay`, la app espera ese tiempo (con los transportes aún sirviendo) para que el pod salga de los endpoints del Service antes de cerrar sus listeners.
+
+**Opciones de configuración:**
+- `health.enabled` / `HEALTH_ENABLED` - Habilitar el puerto de salud (predeterminado: false)
+- `health.host` / `HEALTH_HOST` - Dirección de escucha (predeterminado: 0.0.0.0)
+- `health.port` / `HEALTH_PORT` - Puerto (predeterminado: 8081)
+- `health.shutdown_delay` / `HEALTH_SHUTDOWN_DELAY` - Tiempo que `/ready` devuelve 503 antes de detener los módulos (predeterminado: 0s; p. ej. `5s`; máximo 30s). Después los módulos tienen sus propios 30s para detenerse, así que `terminationGracePeriodSeconds` debe superar `shutdown_delay` + 30s.
+- `health.readiness_exempt` / `HEALTH_READINESS_EXEMPT` - Módulos cuya caída no falla `/ready` (predeterminado: ninguno; en env como lista con comas: `redis,nats`)
+
+Los timeouts del servidor son cortos: 2s para leer, 5s para escribir y 1s para los chequeos de módulos, que se ejecutan en paralelo. Un chequeo que sigue en marcha tras 1s cuenta como fallido (y uno exento sigue sin fallar `/ready`), así que `/ready` responde en ~1s aunque un módulo se cuelgue. Un `timeoutSeconds` de 2 basta.
+
+> El módulo WebSocket usa el puerto 8082 por defecto, así que no choca con el puerto de salud.
+
+Ver [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) para un ejemplo de sondas.
 
 ### Agregar módulos personalizados
 

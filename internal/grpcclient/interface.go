@@ -8,21 +8,17 @@ import (
 	"microservice-template/internal/models"
 )
 
-// IClient defines the interface for gRPC client operations.
-// This interface allows for easy mocking in tests.
+// IClient is the domain-level interface of the bundled user service client
+// (the example peer). Handlers depend on it rather than on the concrete
+// UserClient, so they can be tested with mock.GRPCClient.
+//
+// Connection lifecycle (Init/Start/Stop/HealthCheck) belongs to the named
+// client Module, not to this interface.
 type IClient interface {
-	// Module lifecycle methods
-	Name() string
-	Init(ctx context.Context) error
-	Start(ctx context.Context) error
-	Stop(ctx context.Context) error
-	HealthCheck(ctx context.Context) error
-
-	// User service methods
 	GetUserByEmail(ctx context.Context, email string) (*models.User, error)
 	GetUserByUUID(ctx context.Context, userUUID uuid.UUID) (*models.User, error)
 	CreateUser(ctx context.Context, user *models.User) (*models.User, error)
 }
 
-// Ensure Module implements IClient interface.
-var _ IClient = (*Module)(nil)
+// Ensure UserClient implements IClient interface.
+var _ IClient = (*UserClient)(nil)
