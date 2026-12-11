@@ -411,7 +411,7 @@ websocket:
 - Binary name in Dockerfile COPY/ENTRYPOINT must match Makefile `APP` variable.
 - Current binary: `/microservice-template` (synced with `APP:=microservice-template`).
 - `make rename` updates Dockerfile automatically.
-- Build: `docker build -t microservice-template .`
+- Build: `docker build -t microservice-template .`; `--build-arg VERSION=vX.Y.Z` overrides the embedded version tag (`make build TAG=...`), otherwise it comes from `git describe` when `.git` is in the context.
 - Run: `docker run --rm microservice-template` (defaults to `serve`).
 - Best practices: use `.dockerignore` to reduce context; multi-stage keeps final image minimal.
 - Cross-compilation: override `GOOS`/`GOARCH` on `make build` before docker build if needed.
@@ -433,7 +433,7 @@ websocket:
 ## CI/CD
 - Workflows: `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
 - CI: lint/test/build on PRs and `main` via `make lint`, `make test`, `make build`.
-- Release: reruns lint/test/build, auto-tags incrementally (`v1`, `v2`, …), creates GitHub release on `main`.
+- Release: reruns lint/test/build, computes the next semver tag `vX.Y.Z` from conventional commits (full messages, so `* feat: ...` lines in a squash body count; rules in `scripts/semver-bump.sh`, tests in `scripts/test-semver.sh`), creates the GitHub release on `main`, then (optional) pushes the image to `vars.REGISTRY`/`vars.REGISTRY_NAMESPACE` with `secrets.REGISTRY_USERNAME`/`REGISTRY_PASSWORD` under the same tag, and (optional) commits `image.tag` to a GitOps repo (`vars.DEPLOY_REPO`, `secrets.DEPLOY_TOKEN`, default path `staging/<service>/values.yaml`). Unconfigured steps skip with a notice. See README "Releases and images".
 - Branch protection recommended: require CI checks (`lint`, `test`, `build`) to pass before merging to `main` and limit direct pushes.
 
 ## Versioning
