@@ -124,33 +124,81 @@ func (m *Module) connectOptions(closed chan struct{}) []natsgo.Option {
 	return opts
 }
 
-// setupJetStream creates or updates streams, then consumers (idempotent).
+// setupJetStream creates or updates the configured streams, then consumers (idempotent).
+// Callers hold m.mu.
 func (m *Module) setupJetStream(ctx context.Context) error {
 	for _, sc := range m.config.Streams {
-		streamCfg, err := streamConfig(sc)
-		if err != nil {
-			return fmt.Errorf("nats stream config: %w", err)
+		if err := m.ensureStream(ctx, sc); err != nil {
+			return err
 		}
-		if _, err := m.js.CreateOrUpdateStream(ctx, streamCfg); err != nil {
-			return fmt.Errorf("create or update stream %s: %w", streamCfg.Name, err)
-		}
-		logger.Log().Infof("nats stream %s ready (subjects %s)", streamCfg.Name, strings.Join(streamCfg.Subjects, ","))
 	}
-
 	for _, cc := range m.config.Consumers {
-		consCfg, err := consumerConfig(cc)
-		if err != nil {
-			return fmt.Errorf("nats consumer config: %w", err)
+		if err := m.ensureConsumer(ctx, cc); err != nil {
+			return err
 		}
-		cons, err := m.js.CreateOrUpdateConsumer(ctx, cc.Stream, consCfg)
-		if err != nil {
-			return fmt.Errorf("create or update consumer %s: %w", consumerKey(cc.Stream, cc.Durable), err)
-		}
-		key := consumerKey(cc.Stream, cc.Durable)
-		m.consumers[key] = cons
-		m.workers[key] = cc.Workers
-		logger.Log().Infof("nats consumer %s ready", key)
 	}
+	return nil
+}
+
+// EnsureStream creates the stream or updates it in place (idempotent), with the
+// same parsing and validation as the nats.streams config list. Use it when a
+// service builds stream names and subjects from its own config keys, e.g. from
+// env-prefixed values such as NATS_STREAM_ORACLE_PHOTO. Call it after Init.
+func (m *Module) EnsureStream(ctx context.Context, cfg config.NATSStreamConfig) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.js == nil {
+		return errors.New("ensure stream: nats module not initialized")
+	}
+	return m.ensureStream(ctx, cfg)
+}
+
+// EnsureConsumer creates the durable pull consumer or updates it in place
+// (idempotent), with the same parsing and validation as the nats.consumers
+// config list (including max_deliver vs backoff and workers). Call it after
+// Init and before Start, then bind a handler with RegisterHandler.
+func (m *Module) EnsureConsumer(ctx context.Context, cfg config.NATSConsumerConfig) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.js == nil {
+		return errors.New("ensure consumer: nats module not initialized")
+	}
+	if m.started {
+		return fmt.Errorf("ensure consumer %s: module already started", consumerKey(cfg.Stream, cfg.Durable))
+	}
+	return m.ensureConsumer(ctx, cfg)
+}
+
+// ensureStream creates or updates one stream. Callers hold m.mu.
+func (m *Module) ensureStream(ctx context.Context, sc config.NATSStreamConfig) error {
+	streamCfg, err := streamConfig(sc)
+	if err != nil {
+		return fmt.Errorf("nats stream config: %w", err)
+	}
+	if _, err := m.js.CreateOrUpdateStream(ctx, streamCfg); err != nil {
+		return fmt.Errorf("create or update stream %s: %w", streamCfg.Name, err)
+	}
+	logger.Log().Infof("nats stream %s ready (subjects %s)", streamCfg.Name, strings.Join(streamCfg.Subjects, ","))
+	return nil
+}
+
+// ensureConsumer creates or updates one durable consumer and records it for
+// Start. Callers hold m.mu.
+func (m *Module) ensureConsumer(ctx context.Context, cc config.NATSConsumerConfig) error {
+	consCfg, err := consumerConfig(cc)
+	if err != nil {
+		return fmt.Errorf("nats consumer config: %w", err)
+	}
+	key := consumerKey(cc.Stream, cc.Durable)
+	cons, err := m.js.CreateOrUpdateConsumer(ctx, cc.Stream, consCfg)
+	if err != nil {
+		return fmt.Errorf("create or update consumer %s: %w", key, err)
+	}
+	m.consumers[key] = cons
+	m.workers[key] = cc.Workers
+	logger.Log().Infof("nats consumer %s ready", key)
 	return nil
 }
 
@@ -250,7 +298,11 @@ func (m *Module) waitInflight(ctx context.Context) error {
 	}
 }
 
-// HealthCheck reports an error unless the connection is CONNECTED.
+// HealthCheck reports an error unless the connection is CONNECTED, so it also
+// fails while the client reconnects, drains or is closed. It says whether this
+// pod can publish and consume right now: use it for readiness, not liveness.
+// The client reconnects on its own, so a NATS blip should take pods out of
+// rotation, not restart them.
 func (m *Module) HealthCheck(_ context.Context) error {
 	if m.nc == nil {
 		return errors.New("nats not initialized")

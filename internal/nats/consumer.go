@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -122,10 +123,12 @@ func (m *Module) messageHandler(sub subscription, cfg jetstream.ConsumerConfig) 
 	}
 }
 
-// safeHandle runs the handler, converting panics into permanent errors.
+// safeHandle runs the handler, converting panics into permanent errors. The
+// panic value and stack are logged so poison messages can be debugged.
 func (m *Module) safeHandle(ctx context.Context, handler Handler, msg jetstream.Msg) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
+			logger.Log().Errorf("nats: handler panic on %s: %v\n%s", msg.Subject(), r, debug.Stack())
 			err = Permanent(fmt.Errorf("handler panic: %v", r))
 		}
 	}()

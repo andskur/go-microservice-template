@@ -3,6 +3,7 @@ package nats
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,11 +11,14 @@ import (
 	"github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 
 	"microservice-template/config"
+	"microservice-template/pkg/logger"
 )
 
 const (
@@ -556,5 +560,124 @@ func TestNakDelay(t *testing.T) {
 				t.Errorf("nakDelay = %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// subjectMsg is a jetstream.Msg stub that only answers Subject.
+type subjectMsg struct {
+	jetstream.Msg
+	subject string
+}
+
+func (m subjectMsg) Subject() string { return m.subject }
+
+func panickingHandler(context.Context, jetstream.Msg) error { panic("boom") }
+
+func TestSafeHandle_PanicLogsStack(t *testing.T) {
+	hook := new(logtest.Hook)
+	old := logger.Log().ReplaceHooks(make(logrus.LevelHooks))
+	logger.Log().AddHook(hook)
+	t.Cleanup(func() { logger.Log().ReplaceHooks(old) })
+
+	err := NewModule(&config.NATSConfig{}).safeHandle(context.Background(), panickingHandler,
+		subjectMsg{subject: testSubject})
+	if !IsPermanent(err) {
+		t.Fatalf("expected permanent error, got %v", err)
+	}
+
+	var found bool
+	for _, e := range hook.AllEntries() {
+		if e.Level == logrus.ErrorLevel && strings.Contains(e.Message, "handler panic on "+testSubject) {
+			found = true
+			if !strings.Contains(e.Message, "panickingHandler") || !strings.Contains(e.Message, "goroutine") {
+				t.Errorf("panic log has no stack trace:\n%s", e.Message)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("handler panic was not logged")
+	}
+}
+
+func TestModule_EnsureStreamAndConsumer(t *testing.T) {
+	srv := runServer(t)
+	cfg := testConfig(srv.ClientURL())
+	cfg.Streams, cfg.Consumers = nil, nil
+
+	// Before Init there is no connection.
+	unready := NewModule(cfg)
+	if err := unready.EnsureStream(context.Background(), config.NATSStreamConfig{Name: "X", Subjects: []string{"x"}}); err == nil {
+		t.Error("expected EnsureStream error before Init")
+	}
+	if err := unready.EnsureConsumer(context.Background(), config.NATSConsumerConfig{Stream: "X", Durable: "x"}); err == nil {
+		t.Error("expected EnsureConsumer error before Init")
+	}
+
+	m := newTestModule(t, cfg)
+	ctx := context.Background()
+
+	// Names built from a service's own (env-prefixed) config keys.
+	stream := config.NATSStreamConfig{
+		Name:      "STAGING_ORACLE_PHOTO",
+		Subjects:  []string{"staging.oracle.photo"},
+		Retention: "workqueue",
+		Storage:   "memory",
+		MaxAge:    "1h",
+	}
+	consumer := config.NATSConsumerConfig{
+		Stream:     stream.Name,
+		Durable:    "oracle-photo-worker",
+		AckWait:    "5s",
+		MaxDeliver: 3,
+		Backoff:    []string{"10ms", "20ms"},
+	}
+
+	if err := m.EnsureStream(ctx, stream); err != nil {
+		t.Fatalf("ensure stream: %v", err)
+	}
+	if err := m.EnsureStream(ctx, stream); err != nil {
+		t.Fatalf("ensure stream is not idempotent: %v", err)
+	}
+	if err := m.EnsureConsumer(ctx, consumer); err != nil {
+		t.Fatalf("ensure consumer: %v", err)
+	}
+
+	// Validation matches the config path.
+	bad := consumer
+	bad.MaxDeliver = 2
+	if err := m.EnsureConsumer(ctx, bad); err == nil {
+		t.Error("expected max_deliver vs backoff error")
+	}
+	if err := m.EnsureStream(ctx, config.NATSStreamConfig{Name: "BAD", Subjects: []string{"bad"}, MaxAge: "later"}); err == nil {
+		t.Error("expected max_age parse error")
+	}
+
+	got := make(chan string, 1)
+	err := m.RegisterHandler(stream.Name, consumer.Durable, func(_ context.Context, msg jetstream.Msg) error {
+		got <- string(msg.Data())
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	startModule(t, m)
+
+	if _, err := m.Publish(ctx, "staging.oracle.photo", []byte(`{"id":"abc"}`)); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	select {
+	case data := <-got:
+		if data != `{"id":"abc"}` {
+			t.Errorf("data = %q", data)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("message not consumed")
+	}
+
+	if err := m.EnsureConsumer(ctx, consumer); err == nil {
+		t.Error("expected EnsureConsumer error after Start")
+	}
+	if err := m.EnsureStream(ctx, stream); err != nil {
+		t.Errorf("EnsureStream after Start: %v", err)
 	}
 }
