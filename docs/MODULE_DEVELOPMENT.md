@@ -543,11 +543,81 @@ func TestModule_Name(t *testing.T) {
 
 Modules are initialized, started, and stopped in the order they are registered. Plan your registration order based on dependencies:
 
+0. **Health port** (`internal/health`, when enabled) - registered first so it starts first and stops last
 1. **Infrastructure** (database, cache, queue) - no dependencies
 2. **Business Logic** (repositories, services) - depend on infrastructure
 3. **Transport** (HTTP, gRPC) - depend on business logic
 
 **Important**: Stop happens in **reverse order** (LIFO) to ensure proper cleanup.
+
+## Kubernetes Probes
+
+The health module (`internal/health`, `health.enabled` / `HEALTH_ENABLED`) serves the kubelet's probes on a plaintext port, `health.port` / `HEALTH_PORT` (default 8081). It's a separate `http.Server` from the HTTP API module, so probes keep working when gRPC and the HTTP API require mTLS. Only the kubelet talks to it: don't list the port in the Service.
+
+| Probe | Path | 200 when | 503 when |
+|-------|------|----------|----------|
+| liveness | `/health` | the process runs, including the shutdown drain | never (stops answering when the listener closes) |
+| readiness | `/ready` | every registered module's `HealthCheck` passes | any module fails, or shutdown has begun |
+
+`/ready` returns each module's status as JSON (`ok`, `failing`, `failing_exempt`) and never the error text; errors are logged at warn level.
+
+### What your HealthCheck means for readiness
+
+Your module's `HealthCheck` decides whether the pod gets traffic. Follow these rules:
+
+- **Check only this pod's own state**: its listener is serving, its own database answers, its consumer is connected. A failing check takes the pod out of the Service until it passes again.
+- **Never check upstream services.** If every caller of service B went unready when B is down, one outage would empty several Services at once. The gRPC client module reports healthy unless it's shut down; per-request timeouts and error mapping handle a down peer.
+- **Use a context and stay fast.** `/ready` gives all checks 2 seconds together; a check that runs out of time counts as failing.
+- **Tolerated dependencies are exempt.** If the pod still serves correctly while a dependency is down (e.g. Redis behind a fail-open rate limiter), implement `health.ReadinessExempter`:
+
+  ```go
+  // ReadinessExempt keeps a Redis outage from failing /ready: the rate
+  // limiter fails open. The status still shows in the /ready body.
+  func (m *Module) ReadinessExempt() bool { return true }
+  ```
+
+  Operators can also exempt a module by name without code: `health.readiness_exempt: [redis]` (env `HEALTH_READINESS_EXEMPT=redis`).
+
+### Shutdown order
+
+1. `App.Stop` calls `module.Manager.BeginShutdown()`: `/health` and `/ready` return 503 from here on.
+2. If `health.shutdown_delay` is set (e.g. `5s`), the app waits that long with every transport still serving, so the endpoints controller removes the pod before connections are refused.
+3. Modules stop in reverse registration order; the health module is registered first, so it stops last.
+
+In a module, `Manager.Stopping()` reports whether shutdown has begun.
+
+### Probe settings
+
+```yaml
+spec:
+  terminationGracePeriodSeconds: 40   # > shutdown_delay + 30s (modules get their own 30s to stop after the delay)
+  containers:
+    - name: app
+      env:
+        - { name: HEALTH_ENABLED, value: "true" }
+        - { name: HEALTH_PORT, value: "8081" }
+        - { name: HEALTH_SHUTDOWN_DELAY, value: "5s" }
+      ports:
+        - { name: health, containerPort: 8081 }   # not in the Service
+      startupProbe:
+        httpGet: { path: /health, port: health }
+        periodSeconds: 2
+        failureThreshold: 30
+      livenessProbe:
+        httpGet: { path: /health, port: health }
+        periodSeconds: 10
+        timeoutSeconds: 2
+        failureThreshold: 3
+      readinessProbe:
+        httpGet: { path: /ready, port: health }
+        periodSeconds: 5
+        timeoutSeconds: 2
+        failureThreshold: 2
+```
+
+- A `timeoutSeconds` of 2 is enough: module checks run concurrently with a 1s budget, and a check that hangs counts as failing (an exempt one still doesn't fail `/ready`).
+- Keep `HEALTH_SHUTDOWN_DELAY` at least one readiness `periodSeconds`, so the kubelet sees the 503.
+- The WebSocket module defaults to 8082, so it doesn't clash with the health port.
 
 ## Example: Database Module
 
@@ -1391,6 +1461,7 @@ default:
 - Check logs for initialization errors
 
 ### Module fails health check
+- `curl localhost:8081/ready` (health port) lists each module's status; the log has the error
 - Ensure dependencies are available
 - Check resource connectivity (database, cache, etc.)
 - Verify timeout is sufficient (< 2s)

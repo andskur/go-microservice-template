@@ -54,6 +54,7 @@ go-microservice-template/
 ├── internal/
 │   ├── application.go          # App wiring + module registration
 │   ├── grpc/                   # gRPC module (server, interceptors)
+│   ├── health/                 # Plaintext health port (Kubernetes probes)
 │   ├── http/                   # HTTP module (handlers, middleware, auth)
 │   ├── module/                 # Module interface/manager
 │   ├── repository/             # Repository module (optional)
@@ -88,6 +89,7 @@ The template includes configuration placeholders for common modules:
 | gRPC Server | gRPC API server | `grpc` | ✅ Implemented (enabled when `grpc.enabled` is true) |
 | gRPC Clients | Named clients for calling peer services, one module per client | `grpc_clients.<name>` | ✅ Implemented (none by default; a client is on once its address is set) |
 | WebSocket | WebSocket server with pub/sub and rooms | `websocket` | ✅ Implemented (enabled when `websocket.enabled` is true) |
+| Health port | Plaintext liveness/readiness probes for Kubernetes | `health` | ✅ Implemented (enabled when `health.enabled` is true) |
 
 ### Enabling Modules
 
@@ -356,7 +358,7 @@ The WebSocket module provides real-time bidirectional communication with pub/sub
 ```bash
 export WEBSOCKET_ENABLED=true
 export WEBSOCKET_HOST=0.0.0.0
-export WEBSOCKET_PORT=8081
+export WEBSOCKET_PORT=8082
 
 # Run the service
 make run
@@ -365,7 +367,7 @@ make run
 **Configuration options:**
 - `websocket.enabled` - Enable/disable WebSocket server (default: false)
 - `websocket.host` - Server host (default: 0.0.0.0)
-- `websocket.port` - Server port (default: 8081)
+- `websocket.port` - Server port (default: 8082)
 - `websocket.max_message_size` - Max message size in bytes (default: 512000)
 - `websocket.limits.max_connections` - Global connection limit (default: 0 = unlimited)
 - `websocket.limits.max_connections_per_room` - Per-room limit (default: 0 = unlimited)
@@ -376,7 +378,7 @@ make run
 npm install -g wscat
 
 # Connect
-wscat -c ws://localhost:8081/ws
+wscat -c ws://localhost:8082/ws
 
 # Subscribe to a room
 > {"type":"subscribe","room":"notifications"}
@@ -398,11 +400,69 @@ wscat -c ws://localhost:8081/ws
 
 **Health endpoint:**
 ```bash
-curl http://localhost:8081/health
+curl http://localhost:8082/health
 # Returns: {"status":"healthy","clients":5,"rooms":2}
 ```
 
 For detailed WebSocket development guide, see [docs/WEBSOCKET_GUIDE.md](./docs/WEBSOCKET_GUIDE.md).
+
+### Health Port (Kubernetes probes)
+
+A small plaintext HTTP server just for the kubelet's liveness and readiness probes. It runs its own `http.Server`, separate from the HTTP API module, so probes keep working when gRPC and the HTTP API use mTLS (the kubelet can't present a client certificate). It serves nothing else: **don't put this port in the Kubernetes Service.**
+
+**Enable it:**
+```bash
+export HEALTH_ENABLED=true
+export HEALTH_PORT=8081       # default
+make run
+
+curl -i http://localhost:8081/health   # liveness
+curl -i http://localhost:8081/ready    # readiness
+```
+
+| Endpoint | 200 when | 503 when |
+|----------|----------|----------|
+| `GET /health` (liveness) | the process runs, including the shutdown drain | never (it stops answering when the listener closes, last in shutdown) |
+| `GET /ready` (readiness) | every module's `HealthCheck` passes | a module fails, or shutdown has begun |
+
+Bodies are small JSON with no error details (those go to the log):
+```json
+{"modules":{"grpc":"ok","health":"ok","http":"ok","repository":"failing","service":"ok"},"status":"failing"}
+```
+
+Readiness reflects **this pod's own state**, never upstream health. The gRPC client module reports healthy unless it's shut down, so a peer being down doesn't take every caller out of rotation. A module whose outage shouldn't fail `/ready` either (e.g. Redis behind a fail-open rate limiter) can implement `ReadinessExempter` or be listed in `health.readiness_exempt`: its status still shows as `failing_exempt`, but `/ready` stays 200.
+
+The health module is registered first, so it **starts first and stops last**. On shutdown `/ready` turns 503 before any other module stops; with `health.shutdown_delay` set, the app then waits that long (transports still serving) so the pod leaves the Service endpoints before its listeners close.
+
+**Configuration options:**
+- `health.enabled` / `HEALTH_ENABLED` - Enable the health port (default: false)
+- `health.host` / `HEALTH_HOST` - Bind address (default: 0.0.0.0; the kubelet probes the pod IP)
+- `health.port` / `HEALTH_PORT` - Port (default: 8081)
+- `health.shutdown_delay` / `HEALTH_SHUTDOWN_DELAY` - Time `/ready` reports 503 before modules stop (default: 0s; e.g. `5s`; at most 30s). The modules then get their own 30s to stop, so set the pod's `terminationGracePeriodSeconds` above `shutdown_delay` + 30s.
+- `health.readiness_exempt` / `HEALTH_READINESS_EXEMPT` - Module names whose failure doesn't fail `/ready` (default: none; env as a comma list: `redis,nats`)
+
+Server timeouts are tight: 2s to read a request, 5s to write, and 1s for the module checks, which run concurrently. A check still running after 1s counts as failing (and an exempt one still doesn't fail `/ready`), so `/ready` answers in about 1s even when a module hangs. A probe `timeoutSeconds` of 2 is enough.
+
+> The WebSocket module defaults to port 8082, so it doesn't clash with the health port.
+
+**Kubernetes probe example:**
+```yaml
+ports:
+  - name: health
+    containerPort: 8081   # not listed in the Service
+livenessProbe:
+  httpGet: { path: /health, port: health }
+  periodSeconds: 10
+  timeoutSeconds: 2
+  failureThreshold: 3
+readinessProbe:
+  httpGet: { path: /ready, port: health }
+  periodSeconds: 5
+  timeoutSeconds: 2
+  failureThreshold: 2
+```
+
+See [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) for how module health checks feed the probes.
 
 ### Adding Custom Modules
 
