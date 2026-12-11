@@ -215,7 +215,7 @@ type Scheme struct {
 // LogConfig holds logger settings.
 type LogConfig struct {
 	Format string `mapstructure:"format"` // text (default, stderr) or json (stdout, for Loki etc.)
-	Level  string `mapstructure:"level"`  // trace, debug, info (default), warn, error
+	Level  string `mapstructure:"level"`  // trace, debug, info (default), warn, error; fatal/panic rejected
 }
 
 // DatabaseConfig holds database connection settings.

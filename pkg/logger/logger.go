@@ -43,6 +43,9 @@ type Options struct {
 	Version string // service version, added as a field in JSON format
 }
 
+// RedactedValue replaces the value of fields registered with RegisterRedactedKeys.
+const RedactedValue = "[REDACTED]"
+
 // ContextExtractor returns fields derived from ctx (e.g. trace and span IDs).
 // It must be cheap and return nil when there is nothing to add.
 type ContextExtractor func(ctx context.Context) logrus.Fields
@@ -80,6 +83,24 @@ func RegisterContextExtractor(extractor ContextExtractor) {
 	hook.mu.Lock()
 	defer hook.mu.Unlock()
 	hook.extractors = append(hook.extractors, extractor)
+}
+
+// RegisterRedactedKeys adds field keys (case-insensitive) whose values are
+// replaced with RedactedValue in every entry. It guards against a careless
+// WithField with sensitive data; it does not inspect the message text.
+func RegisterRedactedKeys(keys ...string) {
+	hook.mu.Lock()
+	defer hook.mu.Unlock()
+	for _, k := range keys {
+		k = strings.ToLower(strings.TrimSpace(k))
+		if k == "" {
+			continue
+		}
+		if hook.redacted == nil {
+			hook.redacted = make(map[string]struct{})
+		}
+		hook.redacted[k] = struct{}{}
+	}
 }
 
 // Configure applies opts to the shared logger. It is safe to call more than once.
@@ -136,26 +157,27 @@ func ParseFormat(format string) (string, error) {
 }
 
 // ParseLevel validates a log level name; empty means info.
+// fatal and panic are rejected: they would silently drop every error log.
 func ParseLevel(level string) (logrus.Level, error) {
-	l := strings.ToLower(strings.TrimSpace(level))
-	if l == "" {
+	switch l := strings.ToLower(strings.TrimSpace(level)); l {
+	case "":
 		return logrus.InfoLevel, nil
+	case "trace", "debug", "info", "warn", "warning", "error":
+		return logrus.ParseLevel(l)
+	default:
+		return 0, fmt.Errorf("unknown log level %q (want one of trace, debug, info, warn, error)", level)
 	}
-	parsed, err := logrus.ParseLevel(l)
-	if err != nil {
-		return 0, fmt.Errorf("unknown log level %q (want one of trace, debug, info, warn, error, fatal, panic)", level)
-	}
-	return parsed, nil
 }
 
 func textFormatter() *logrus.TextFormatter {
 	return &logrus.TextFormatter{FullTimestamp: true}
 }
 
-// fieldsHook adds static fields and context-derived fields to every entry.
-// Fields already set on the entry take precedence.
+// fieldsHook adds static fields and context-derived fields to every entry
+// and masks redacted keys. Fields already set on the entry take precedence.
 type fieldsHook struct {
 	static     logrus.Fields
+	redacted   map[string]struct{}
 	extractors []ContextExtractor
 	mu         sync.RWMutex
 }
@@ -173,12 +195,18 @@ func (h *fieldsHook) Fire(entry *logrus.Entry) error {
 	for k, v := range h.static {
 		setIfAbsent(entry, k, v)
 	}
-	if entry.Context == nil {
-		return nil
+	if entry.Context != nil {
+		for _, extract := range h.extractors {
+			for k, v := range extract(entry.Context) {
+				setIfAbsent(entry, k, v)
+			}
+		}
 	}
-	for _, extract := range h.extractors {
-		for k, v := range extract(entry.Context) {
-			setIfAbsent(entry, k, v)
+	if len(h.redacted) > 0 {
+		for k := range entry.Data {
+			if _, ok := h.redacted[strings.ToLower(k)]; ok {
+				entry.Data[k] = RedactedValue
+			}
 		}
 	}
 	return nil

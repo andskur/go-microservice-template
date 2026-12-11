@@ -34,12 +34,13 @@ func Logger() func(http.Handler) http.Handler {
 			// Process request
 			next.ServeHTTP(wrapped, r)
 
-			// Log request details
+			// Log request details. Only the path: query strings can carry
+			// personal data or tokens and must never reach the logs.
 			duration := time.Since(start)
 			logger.FromContext(r.Context()).Infof(
 				"HTTP %s %s %d %s",
 				r.Method,
-				r.RequestURI,
+				r.URL.Path,
 				wrapped.statusCode,
 				duration,
 			)

@@ -840,9 +840,10 @@ Set these under Settings → Secrets and variables → Actions, on the repositor
   | Key | Env | Default | Description |
   |---|---|---|---|
   | `log.format` | `LOG_FORMAT` | `text` | `text` (human-readable, stderr) or `json` (one object per line on stdout, for Loki and other shippers). |
-  | `log.level` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`. Unknown values fail startup with a clear error. |
+  | `log.level` | `LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn`, `error`. Unknown values fail startup with a clear error; `fatal` and `panic` are rejected because they would drop every error log. |
 
-- JSON lines carry `time`, `level`, `msg`, plus `service` and `version` (from `pkg/version`). No personal data is added by default.
+- JSON lines carry `time`, `level`, `msg`, plus `service` and `version` (from `pkg/version`). No personal data is added by default; the HTTP access log records the path only, never the query string.
+- Redaction: `logger.RegisterRedactedKeys("email", "birth_date", ...)` masks the values of those field keys (case-insensitive) as `[REDACTED]` in every entry. It guards against a careless `WithField`; it does not inspect the message text, so never format personal data into messages.
 - Request-scoped logging: `logger.FromContext(ctx)` returns an entry bound to `ctx`. Fields from extractors registered with `logger.RegisterContextExtractor` (e.g. `trace_id`/`span_id` from tracing) are added to entries that carry a context, in both formats. The gRPC logging interceptor and the HTTP logger middleware already use it.
 
 ## Extending the template

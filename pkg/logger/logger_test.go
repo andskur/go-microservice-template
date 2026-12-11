@@ -71,6 +71,8 @@ func TestParseLevel(t *testing.T) {
 		{in: "warn", want: logrus.WarnLevel},
 		{in: "error", want: logrus.ErrorLevel},
 		{in: "loud", wantErr: true},
+		{in: "fatal", wantErr: true},
+		{in: "panic", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.in, func(t *testing.T) {
@@ -200,5 +202,46 @@ func TestFromContextUsesRegisteredExtractor(t *testing.T) {
 	}
 	if e.Data["trace_id"] != "explicit" {
 		t.Fatalf("explicit fields must win, got %v", e.Data["trace_id"])
+	}
+}
+
+func TestRedactedKeys(t *testing.T) {
+	log, h, buf := newTestLogger(t, Options{Format: "json"})
+	h.redacted = map[string]struct{}{"email": {}, "birth_date": {}}
+
+	log.WithFields(logrus.Fields{"Email": "x@y.z", "birth_date": "1990-01-02", "user_id": "u-1"}).Info("hello")
+
+	var got map[string]interface{}
+	if err := json.Unmarshal(buf.Bytes(), &got); err != nil {
+		t.Fatalf("decode %q: %v", buf.String(), err)
+	}
+	if got["Email"] != RedactedValue || got["birth_date"] != RedactedValue {
+		t.Fatalf("expected redacted values, got %v", got)
+	}
+	if got["user_id"] != "u-1" {
+		t.Fatalf("unrelated field changed: %v", got)
+	}
+	if strings.Contains(buf.String(), "x@y.z") || strings.Contains(buf.String(), "1990-01-02") {
+		t.Fatalf("sensitive value leaked: %s", buf.String())
+	}
+}
+
+func TestRegisterRedactedKeys(t *testing.T) {
+	hook.mu.RLock()
+	prev := hook.redacted
+	hook.mu.RUnlock()
+	t.Cleanup(func() {
+		hook.mu.Lock()
+		hook.redacted = prev
+		hook.mu.Unlock()
+	})
+
+	RegisterRedactedKeys(" Note ", "")
+	hook.mu.RLock()
+	_, ok := hook.redacted["note"]
+	_, empty := hook.redacted[""]
+	hook.mu.RUnlock()
+	if !ok || empty {
+		t.Fatalf("expected normalized key 'note' only, got %v", hook.redacted)
 	}
 }
