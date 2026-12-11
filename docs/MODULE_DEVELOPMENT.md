@@ -621,6 +621,45 @@ spec:
 - Keep `HEALTH_SHUTDOWN_DELAY` at least one readiness `periodSeconds`, so the kubelet sees the 503.
 - The WebSocket module defaults to 8082, so it doesn't clash with the health port.
 
+## Metrics
+
+The optional metrics module (`internal/metrics`, `metrics.enabled`) owns a private Prometheus registry and is
+registered right after the health module, before everything else. In `internal/application.go`, `app.metrics` is a `*metrics.Module` that is **nil when disabled**;
+all of its accessors are nil-safe, so wiring never needs an `if`.
+
+It listens on its own port (`metrics.port`, default 9464, never the health port 8081). Its `HealthCheck` reports only
+whether its own listener is serving, and it implements `health.ReadinessExempter`: a stopped scrape server shows as
+`failing_exempt` in `/ready` but doesn't take the pod out of the Service. A serve error still stops the app.
+
+To export metrics from your own module (e.g. NATS consumer stats), take a `prometheus.Registerer` and register your
+collectors on it, doing nothing when it is nil:
+
+```go
+// internal/<name>/module.go
+func (m *Module) SetMetricsRegisterer(reg prometheus.Registerer) { m.reg = reg }
+
+func (m *Module) Init(ctx context.Context) error {
+    if m.reg != nil {
+        m.consumed = prometheus.NewCounterVec(prometheus.CounterOpts{
+            Name: "nats_messages_consumed_total",
+            Help: "Messages consumed by subject.",
+        }, []string{"subject"}) // keep label values bounded
+        if err := m.reg.Register(m.consumed); err != nil {
+            return fmt.Errorf("register metrics: %w", err)
+        }
+    }
+    // ...
+}
+
+// internal/application.go
+natsModule.SetMetricsRegisterer(app.metrics.Registerer()) // nil when metrics are disabled
+```
+
+For a `database/sql` pool (Bun runs on one), register its `*sql.DB` after the module's Init with
+`app.metrics.RegisterDBStats("postgres", repoModule.SQLDB())`. It uses client_golang's standard
+`collectors.NewDBStatsCollector`: `go_sql_*` metrics labeled `db_name="postgres"`, read on every scrape. Use a fixed
+name as the label, never the DSN, host or credentials.
+
 ## Example: Database Module
 
 See the following structure for a complete database module example:

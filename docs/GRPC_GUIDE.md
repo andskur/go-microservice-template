@@ -83,6 +83,17 @@ Add conversion helpers for your services under `internal/grpc/` (e.g., `conversi
 - Standard gRPC health service (`grpc.health.v1.Health`) registered in `Server.RegisterHealthService()`.
 - Use `grpcurl -plaintext localhost:9090 grpc.health.v1.Health/Check` to probe.
 
+## Metrics
+
+When `metrics.enabled` is true, the server and every named gRPC client are instrumented with
+[go-grpc-middleware/providers/prometheus](https://github.com/grpc-ecosystem/go-grpc-middleware) interceptors
+(unary + stream): `grpc_server_started_total`, `grpc_server_handled_total{grpc_code,...}`,
+`grpc_server_handling_seconds` and the `grpc_client_*` equivalents, labeled per service/method. Client series also
+carry `grpc_client="<name>"` (the key under `grpc_clients`). Server series are pre-initialized with zero for every
+registered method. The metrics are injected with `Module.SetMetrics` before `Init` (for clients from
+`app.metrics.GRPCClient(name)` in `registerGRPCClients`); nil (metrics disabled) adds no interceptors. Extra server
+options go through `NewServer(cfg, opts...)`; client interceptors are added in `internal/grpcclient` (`Module.Init`).
+
 ## Running and Testing
 
 1) Enable gRPC:

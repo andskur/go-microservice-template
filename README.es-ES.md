@@ -91,6 +91,7 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Redis | Cliente Redis (go-redis v9) inyectado en servicio y HTTP | `redis` | ✅ Implementado (habilitado cuando `redis.enabled` es true) |
 | NATS JetStream | Trabajos y eventos: streams, publicador con reintentos, workers con consumidores pull durables | `nats` | ✅ Implementado (habilitado cuando `nats.enabled` es true) |
 | Puerto de salud | Sondas liveness/readiness en texto plano para Kubernetes | `health` | ✅ Implementado (habilitado cuando `health.enabled` es true) |
+| Metrics | Endpoint Prometheus `/metrics` en su propio puerto | `metrics` | ✅ Implementado (habilitado cuando `metrics.enabled` es true) |
 
 ### Habilitar módulos
 
@@ -474,6 +475,18 @@ Los timeouts del servidor son cortos: 2s para leer, 5s para escribir y 1s para l
 > El módulo WebSocket usa el puerto 8082 por defecto, así que no choca con el puerto de salud.
 
 Ver [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes) para un ejemplo de sondas.
+
+### Métricas Prometheus
+
+Opcional y deshabilitado por defecto. Al habilitarlo, un servidor separado (no el puerto HTTP público) expone un registro
+Prometheus privado: `METRICS_ENABLED=true`, `METRICS_HOST` (por defecto `0.0.0.0`), `METRICS_PORT` (por defecto `9464`)
+y `METRICS_PATH` (por defecto `/metrics`). Incluye métricas de runtime de Go y del proceso, HTTP por plantilla de ruta
+(`http_requests_total`, `http_request_errors_total`, `http_request_duration_seconds`), gRPC por método (servidor y
+cliente, `grpc_server_*` / `grpc_client_*`, con `grpc_client="<nombre>"` en las del cliente) y estadísticas del pool de la base de datos (`go_sql_*{db_name="postgres"}`). Deshabilitado,
+no se inicia ningún servidor y la instrumentación no hace nada. Otros módulos pueden registrar sus propios collectors en
+`metrics.Module.Registerer()` (nil si está deshabilitado). El puerto de métricas (9464) es distinto del puerto de salud
+(8081); con ambos habilitados, `/ready` incluye `metrics` pero no falla si solo cae el servidor de métricas (está exento
+de readiness).
 
 ### Agregar módulos personalizados
 

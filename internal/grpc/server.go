@@ -28,7 +28,9 @@ type Server struct {
 }
 
 // NewServer creates a new gRPC server instance with configured middleware.
-func NewServer(cfg *config.GRPCConfig) (*Server, error) {
+// extra options are applied first, so interceptors chained there (e.g. metrics)
+// wrap the built-in logging and recovery interceptors.
+func NewServer(cfg *config.GRPCConfig, extra ...grpc.ServerOption) (*Server, error) {
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 
 	timeout, err := time.ParseDuration(cfg.Timeout)
@@ -59,7 +61,8 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 		Timeout:               1 * time.Second,
 	}
 
-	opts := []grpc.ServerOption{
+	opts := append([]grpc.ServerOption{}, extra...)
+	opts = append(opts,
 		grpc.KeepaliveEnforcementPolicy(kaep),
 		grpc.KeepaliveParams(kasp),
 		grpc.ConnectionTimeout(timeout),
@@ -69,7 +72,7 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 		),
 		grpc.MaxSendMsgSize(cfg.MaxSendMsgSize),
 		grpc.MaxRecvMsgSize(cfg.MaxRecvMsgSize),
-	}
+	)
 
 	if creds != nil {
 		opts = append(opts, grpc.Creds(creds))

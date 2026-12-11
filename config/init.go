@@ -162,6 +162,12 @@ func setDefaults() {
 	viper.SetDefault("nats.publish_retries", 3)
 	viper.SetDefault("nats.publish_retry_wait", "200ms")
 	viper.SetDefault("nats.nak_delay", "5s")
+
+	// Metrics (Prometheus) module defaults; served on its own port
+	viper.SetDefault("metrics.enabled", false)
+	viper.SetDefault("metrics.host", "0.0.0.0")
+	viper.SetDefault("metrics.port", 9464)
+	viper.SetDefault("metrics.path", "/metrics")
 }
 
 // RateLimitRoutes names the routes (swagger operationIds) whose
