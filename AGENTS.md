@@ -135,7 +135,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 ### gRPC Client Module
 - Named clients: one per peer service, configured under `grpc_clients.<name>.*` (env `GRPC_CLIENTS_<NAME>_<FIELD>`, e.g. `GRPC_CLIENTS_WAITLIST_ADDRESS`). None by default; a declared client is enabled (set `enabled: false` to switch one off) and needs an `address`.
 - Per-client fields: `address`, `enabled` (default true), `timeout` (default `30s`, default deadline for unary calls without one), `keep_alive.{time,timeout,permit_without_stream}` (`10s`, `1s`, true).
-- Config struct: `config.GRPCClientConfig`; `Scheme.GRPCClients map[string]*GRPCClientConfig`. Defaults are set per name by `config.RegisterGRPCClients(os.Environ())` (called in `cmd/root` before `Unmarshal`), because viper cannot discover map keys from env on its own. Names match `^[a-z][a-z0-9_]*$` and must not end in `_keep_alive`; an unknown field is a startup error, in env (`GRPC_CLIENTS_*`) and in the config file (`grpc_clients.<name>.*`; this strict check covers grpc_clients only).
+- Config struct: `config.GRPCClientConfig`; `Scheme.GRPCClients map[string]*GRPCClientConfig`. Defaults are set per name by `config.RegisterGRPCClients(os.Environ())` (called in `cmd/root` before `Unmarshal`), because viper cannot discover map keys from env on its own. Names match `^[a-z][a-z0-9_]*$` and must not end in `_keep_alive` or `_tls`; an unknown field is a startup error, in env (`GRPC_CLIENTS_*`) and in the config file (`grpc_clients.<name>.*`, including `tls.*`; `grpc.tls` and `grpc_client.tls` keys, in the file and in `GRPC_TLS_*` / `GRPC_CLIENT_TLS_*` env, are checked by `config.ValidateTLSKeys(os.Environ())`).
 - `Scheme.EnabledGRPCClients()` returns enabled clients and validates them; it maps the deprecated single `grpc_client.*` (when enabled) to the client `users` unless `grpc_clients.users` exists.
 - Module: `internal/grpcclient.Module` is one named connection; `Name()` is `grpc-client:<name>`, so each client has its own lifecycle and health check in the module manager and `/health`.
 - Concurrency: `Clients` is immutable after `NewClients` and safe for concurrent use; each `Module` guards its connection with a lock.
@@ -143,9 +143,16 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Registration: infrastructure level (after database, before service) in `registerGRPCClients()`; modules sorted by name; initialized before transports so wiring can fetch stubs.
 - Health check: fails only when the client is not initialized or shut down, never because the peer is unreachable (avoids cascading unhealthy status); calls then fail with `Unavailable`.
 - Graceful shutdown: `Stop()` closes the connection; idempotent.
-- Transport: plaintext for now; mTLS is template issue #25 (will add per-client TLS fields).
+- Transport: plaintext by default; per-client TLS/mTLS via `grpc_clients.<name>.tls.*` (see gRPC TLS / mTLS below).
 - Example domain client: `grpcclient.UserClient` (on the `users` client) wraps `pkg/userservice` (proto types only, `NewFromConn`) and converts to `internal/models`; it implements `grpcclient.IClient` (domain methods only). HTTP module receives `grpcclient.IClient` (nil when `users` is not configured → 503).
 - Mock: `internal/grpcclient/mock.GRPCClient` implements `IClient`. Generated stubs are interfaces; fake them directly in handler tests.
+
+### gRPC TLS / mTLS
+- Shared `config.TLSConfig` (`enabled`, `cert_file`, `key_file`, `ca_file`, `require_client_cert` (server, default true), `server_name` (clients), `reload_interval` (default "30s")) under `grpc.tls`, `grpc_client.tls`, `grpc_clients.<name>.tls`; off (plaintext) by default. Named-client TLS keys are in `grpcClientDefaults` (strict, file and env); server keys in `grpcServerTLSDefaults` (`config/tls.go`, file keys checked strictly); `server_name` on a server and `require_client_cert` on a client fail Init.
+- `pkg/tlsreload`: transport-agnostic `Reloader` (re-reads cert/key/CA on handshake at most once per interval, content-compared, keeps previous material on errors); `ServerConfig(clientAuth, nextProtos...)` uses `GetConfigForClient`, `ClientConfig(serverName)` uses `GetClientCertificate`. TLS 1.2 minimum.
+- `internal/tlsconfig`: validates `config.TLSConfig` and builds reloaders (`NewServerReloader`, `NewClientReloader`, `ClientAuth`); validation errors fail Init.
+- gRPC server: `serverCredentials` in `internal/grpc/server.go`; clients: `transportCredentials` in `internal/grpcclient/credentials.go` (per-handshake TLS config), used by `dialOptions` in `internal/grpcclient/module.go` (the single place client credentials are set).
+- Tests generate certs with `pkg/tlsreload/tlstest` into `t.TempDir()`; no fixtures committed.
 
 ### gRPC Client Patterns
 - Prefer generated stubs from `grpcclient.Client(...)` for new peers; add a domain wrapper (like `UserClient` + conversions) only when transports should see domain types.

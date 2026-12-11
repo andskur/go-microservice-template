@@ -240,3 +240,21 @@ func TestInitializeConfig_RejectsUnknownGRPCClientEnv(t *testing.T) {
 		t.Fatal("expected an error for a misspelled GRPC_CLIENTS_* variable")
 	}
 }
+
+func TestInitializeConfig_RejectsUnknownTLSEnv(t *testing.T) {
+	for _, kv := range [][2]string{
+		{"GRPC_TLS_SERVER_NAME", "svc"},
+		{"GRPC_TLS_CA_FILEE", "/ca.pem"},
+		{"GRPC_CLIENT_TLS_BOGUS", "x"},
+	} {
+		t.Run(kv[0], func(t *testing.T) {
+			resetViper(t)
+			t.Cleanup(func() { resetViper(t) })
+			t.Setenv(kv[0], kv[1])
+
+			if err := initializeConfig(newTestCmd(), &config.Scheme{}); err == nil {
+				t.Fatalf("expected an error for %s", kv[0])
+			}
+		})
+	}
+}

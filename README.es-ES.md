@@ -254,9 +254,18 @@ make run
 - `grpc_clients.<nombre>.keep_alive.timeout` - Timeout keep-alive (predeterminado: "1s")
 - `grpc_clients.<nombre>.keep_alive.permit_without_stream` - Enviar pings sin streams (predeterminado: true)
 
-Los nombres usan minúsculas, dígitos y `_`, empiezan por una letra y no terminan en `_keep_alive`. Un campo desconocido detiene el arranque con un error, tanto en env (`GRPC_CLIENTS_*`) como en el archivo de configuración (`grpc_clients.<nombre>.*`). Las conexiones son sin TLS por ahora (mTLS: issue #25 de la plantilla).
+Los nombres usan minúsculas, dígitos y `_`, empiezan por una letra y no terminan en `_keep_alive` ni en `_tls`. Un campo desconocido detiene el arranque con un error, tanto en env (`GRPC_CLIENTS_*`) como en el archivo de configuración (`grpc_clients.<nombre>.*`). Las conexiones son sin TLS salvo que se active `tls.enabled` (ver TLS / mTLS).
 
 **Migración desde `grpc_client`:** el bloque único `grpc_client.*` sigue funcionando pero está obsoleto: si está habilitado se registra como el cliente `users` (salvo que exista `grpc_clients.users`). Sustituye `GRPC_CLIENT_ENABLED=true` + `GRPC_CLIENT_ADDRESS=x` por `GRPC_CLIENTS_USERS_ADDRESS=x`. En código, `grpcclient.NewModule(cfg)` pasa a ser `grpcclient.NewModule(nombre, cfg)` e `grpcclient.IClient` ya no incluye métodos de ciclo de vida. El nombre del módulo, que también es la clave del health check, pasa de `grpc-client` a `grpc-client:users` (uno `grpc-client:<nombre>` por cliente). Detalles en el README en inglés.
+
+**TLS / mTLS:** el texto plano es el predeterminado. El servidor (`grpc.tls`), `grpc_client.tls` y cada
+`grpc_clients.<nombre>.tls` aceptan `enabled` (false), `cert_file`, `key_file`, `ca_file`,
+`require_client_cert` (solo servidor, true; requiere `ca_file`), `server_name` (solo clientes) y
+`reload_interval` ("30s"). Los certificados y el bundle de CA se recargan desde disco cuando cambian
+(rotación de cert-manager), sin reiniciar. TLS 1.2 como mínimo; una configuración inválida o una clave
+desconocida (en el archivo o en `GRPC_TLS_*` / `GRPC_CLIENT_TLS_*` / `GRPC_CLIENTS_*`) falla al arrancar.
+Con mTLS, las sondas de Kubernetes usan el puerto de salud en texto plano (`HEALTH_PORT`, `/health`, `/ready`). Variables: `GRPC_TLS_ENABLED`, `GRPC_TLS_CERT_FILE`, `GRPC_CLIENTS_<NOMBRE>_TLS_CA_FILE`, etc.
+Detalles en [docs/GRPC_GUIDE.md](./docs/GRPC_GUIDE.md#tls-and-mtls).
 
 **Patrones de integración de manejadores:**
 
