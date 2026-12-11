@@ -159,20 +159,24 @@ func (r *Reloader) maybeReload() {
 
 // reload reads the files and swaps in material whose content changed.
 // Callers must hold r.mu (or own r exclusively).
+// The key pair and the CA bundle are reloaded independently, so a broken pair
+// does not delay a CA rollover (and the other way around).
 func (r *Reloader) reload() error {
+	var errs []error
+
 	if r.files.CertFile != "" {
 		if err := r.reloadKeyPair(); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 
 	if r.files.CAFile != "" {
 		if err := r.reloadCA(); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 func (r *Reloader) reloadKeyPair() error {

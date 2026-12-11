@@ -3,6 +3,7 @@ package tlsreload
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"math/big"
 	"net"
@@ -306,5 +307,39 @@ func TestReload_RespectsInterval(t *testing.T) {
 
 	if server.Certificate() != before {
 		t.Fatal("expected no reload before the interval elapsed")
+	}
+}
+
+func TestReload_CAAndKeyPairReloadIndependently(t *testing.T) {
+	p := newPKI(t)
+	r := mustNew(t, p.server, 0)
+	beforeCert, beforePool := r.Certificate(), r.CAPool()
+
+	// Broken pair (new certificate, old key) while the CA bundle rolls over:
+	// the new CA must still be picked up.
+	if err := os.WriteFile(p.server.Cert, p.ca.Issue(t, "server").CertPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newCA := tlstest.NewCA(t, "new-ca")
+	if err := os.WriteFile(p.server.CA, append(append([]byte(nil), p.ca.PEM...), newCA.PEM...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if r.Certificate() != beforeCert {
+		t.Fatal("expected previous certificate to be kept on a broken key pair")
+	}
+	if r.CAPool() == beforePool {
+		t.Fatal("CA bundle was not reloaded while the key pair was broken")
+	}
+
+	// And the other way around: a broken CA bundle does not block a valid new pair.
+	rotated := p.ca.Issue(t, "server")
+	tlstest.WriteFiles(t, filepath.Dir(p.server.Cert), rotated, []byte("garbage"))
+	leaf, err := x509.ParseCertificate(r.Certificate().Certificate[0])
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	if leaf.SerialNumber.Cmp(rotated.Serial) != 0 {
+		t.Fatal("key pair was not reloaded while the CA bundle was broken")
 	}
 }
