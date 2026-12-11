@@ -229,11 +229,40 @@ make test-http           # Run HTTP module tests
 - `http.port` - Server port (default: 8080)
 - `http.mock_auth` - Use mock authentication for development (default: false)
 - `http.cors.enabled` - Enable CORS (default: true)
-- `http.rate_limit.enabled` - Enable per-client-IP rate limiting (default: false)
-- `http.rate_limit.requests_per_sec` / `http.rate_limit.burst` - Token bucket per client IP (default: 100.0 / 20)
-- `http.rate_limit.trusted_proxies` - Proxy IPs/CIDRs whose `X-Forwarded-For` is honored (default: none; the TCP peer IP is used). With trusted proxies, the client is the right-most `X-Forwarded-For` hop that is not a trusted proxy.
-- `http.rate_limit.idle_ttl` - Evict limiters of clients idle this long (default: 5m)
+- `http.rate_limit.enabled` - Enable rate limiting (default: false)
+- `http.rate_limit.requests_per_sec` / `http.rate_limit.burst` - Default limit per key, shared by routes without their
+  own limit (default: 100.0 / 20)
+- `http.rate_limit.routes.<name>.{rate,period,burst,match}` - Per-route limit: `rate` requests per `period` (default
+  `1s`), up to `burst` at once (default `rate`). The route matches by `match` (`"POST /signups"`, method + swagger path
+  template) or, without `match`, by the swagger `operationId` equal to `<name>`. Env vars only bind for registered
+  routes: list your operationIds in `config.RateLimitRoutes()` (e.g. `HTTP_RATE_LIMIT_ROUTES_CREATESIGNUP_RATE=5`).
+- `http.rate_limit.session.header` / `http.rate_limit.session.cookie` - Optional session id source (e.g.
+  `X-Session-Id`, `cc_sid`). When present, the request is limited per session as well as per IP.
+- `http.rate_limit.client_ip_header` - Client IP header set by the CDN/proxy (default: empty = off; e.g.
+  `Ali-Cdn-Real-Ip` behind Alibaba Cloud CDN), read only when the TCP peer is in `http.rate_limit.trusted_proxies`
+  (default: none, so the TCP peer IP is used). Set it only when that proxy overwrites the header: most proxies pass
+  unknown client headers through, and clients could then pick their own IP
+- `http.rate_limit.trust_forwarded_for` - Opt-in: also read `X-Forwarded-For` from trusted proxies (right-most hop
+  that is not a trusted proxy) when the client IP header is absent (default: false)
+- `http.rate_limit.idle_ttl` - Evict limiters of clients idle this long once their bucket has refilled (default: 5m;
+  memory backend only; a route with a longer period keeps its limit)
+- `http.rate_limit.backend` - `memory` (per replica, default) or `redis` (limits shared across replicas; GCRA in one
+  Lua script call; requires `redis.enabled=true`, otherwise startup fails)
+- `http.rate_limit.redis.key_prefix` - Prefix of the Redis limiter keys (default: `rl:`)
+- `http.rate_limit.fail_open` - When the Redis backend errors: `true` allows the request (default), `false` returns 503.
+  The HTTP module health check never depends on Redis (the Redis module reports Redis health).
+- 429 responses carry `Retry-After` (seconds); limited responses carry `X-RateLimit-Limit` / `X-RateLimit-Remaining`.
+  `X-RateLimit-Limit` reports the burst (max requests at once), not the sustained rate.
+- Keys: every request is limited per client IP (and per session id if any); authenticated requests are additionally
+  limited per user ID, so a user cannot escape the limit by switching IPs. With `http.mock_auth=true` all requests
+  share the mock user.
 - Health endpoints (`/health`, `/api/v1/health`) are never rate limited.
+
+**Migration note (breaking): `X-Forwarded-For` is now opt-in.** Earlier versions read `X-Forwarded-For` whenever
+`http.rate_limit.trusted_proxies` was set. Now it is read only with `http.rate_limit.trust_forwarded_for: true`
+(env `HTTP_RATE_LIMIT_TRUST_FORWARDED_FOR=true`). If you set `trusted_proxies` and relied on `X-Forwarded-For`, enable
+it (or configure `http.rate_limit.client_ip_header`). `trusted_proxies` with neither of them now fails at startup,
+instead of putting all clients behind the proxy in one bucket.
 
 For detailed HTTP development guide including adding new endpoints, authentication, and middleware, see [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).
 

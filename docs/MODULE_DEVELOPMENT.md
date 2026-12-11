@@ -647,6 +647,9 @@ internal/
   `httpmod.NewModule(cfg, svc, grpcClient, httpmod.WithRedis(client))`. Options keep existing call sites unchanged when
   more optional dependencies are added.
 - Consumers must treat a `nil` client as "Redis not available" and degrade gracefully.
+- Example consumer: the HTTP rate limiter (`http.rate_limit.backend: redis`) validates in `Init` that the client is
+  present. It does not add Redis to the HTTP module's `HealthCheck`: consumers that degrade gracefully (fail open)
+  must not turn a Redis outage into an unhealthy pod.
 - `Init` PINGs Redis; if it fails, startup fails when `redis.require_on_start=true` (default), otherwise it logs a warning
   and go-redis reconnects lazily. `Stop` closes the pool, is idempotent and safe to run concurrently with health checks.
 - Readiness reflects the pod's own state, never upstream health: `HealthCheck` fails only before `Init` or after `Stop`

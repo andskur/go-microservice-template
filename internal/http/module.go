@@ -45,6 +45,7 @@ type Module struct {
 	api         *operations.MicroserviceTemplateAPIAPI
 	handler     http.Handler
 	auth        *auth.Auth
+	rateLimiter *middlewares.RateLimiter
 	server      *http.Server
 	listener    net.Listener
 	failed      chan error
@@ -168,7 +169,11 @@ func (m *Module) Stop(ctx context.Context) error {
 	return nil
 }
 
-// HealthCheck returns module health status.
+// HealthCheck returns module health status: whether the server is serving.
+//
+// It deliberately does not check the rate limiter's Redis: with fail_open a
+// Redis outage must not take the pods out of rotation, and readiness reflects
+// the pod's own state. Redis health is reported by the redis module.
 func (m *Module) HealthCheck(_ context.Context) error {
 	if !m.serving.Load() {
 		return errors.New("http server not serving")
@@ -205,9 +210,17 @@ func (m *Module) initAPI() error {
 
 	versionedHealth := path.Join("/", swaggerSpec.BasePath(), "health")
 
-	rateLimit, err := middlewares.RateLimit(m.config.RateLimit, HealthAliasPath, versionedHealth)
+	// Rate limiting: per client IP in the middleware chain (before auth) and
+	// per user ID after authentication (authorizer), see rateLimitAuthorizer.
+	rateLimiter, err := middlewares.NewRateLimiter(m.config.RateLimit, m.redis,
+		middlewares.WithRouteResolver(routeResolver(api.Context())))
 	if err != nil {
 		return fmt.Errorf("rate limit: %w", err)
+	}
+	m.rateLimiter = rateLimiter
+	if rateLimiter.Enabled() {
+		api.APIAuthorizer = rateLimitAuthorizer(api.APIAuthorizer, rateLimiter)
+		api.ServeError = serveErrorWithRetryAfter(api.ServeError)
 	}
 
 	// Build middleware chain
@@ -215,7 +228,7 @@ func (m *Module) initAPI() error {
 		middlewares.Recovery(),
 		middlewares.Logger(),
 		middlewares.Cors(m.config.CORS),
-		rateLimit,
+		rateLimiter.Middleware(HealthAliasPath, versionedHealth),
 		middlewares.PathAlias(HealthAliasPath, versionedHealth),
 	).Then(api.Serve(nil))
 	m.api = api
