@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sync/atomic"
 	"time"
 
 	goredis "github.com/redis/go-redis/v9"
@@ -17,14 +18,19 @@ import (
 	"microservice-template/pkg/logger"
 )
 
-// healthCheckTimeout bounds HealthCheck when the caller's context has no deadline.
-const healthCheckTimeout = 2 * time.Second
+// pingTimeout bounds Ping when the caller's context has no deadline.
+const pingTimeout = 2 * time.Second
+
+// errNotInitialized is returned by HealthCheck before Init or after Stop.
+var errNotInitialized = errors.New("redis not initialized or closed")
 
 // Module implements module.Module for a Redis client.
 // It owns the connection pool and exposes the client to other modules.
 type Module struct {
 	config *config.RedisConfig
-	client *goredis.Client
+	// client is read concurrently (HealthCheck, Client) while Stop may run,
+	// so it is an atomic pointer; nil before Init and after Stop.
+	client atomic.Pointer[goredis.Client]
 }
 
 // NewModule creates a new Redis module instance.
@@ -38,9 +44,11 @@ func (m *Module) Name() string {
 }
 
 // Init creates the client and verifies connectivity with PING.
+// When redis.require_on_start is true (default) an unreachable server fails
+// Init; otherwise the failure is logged and go-redis reconnects lazily.
 // It is idempotent: a second call keeps the existing client.
 func (m *Module) Init(ctx context.Context) error {
-	if m.client != nil {
+	if m.client.Load() != nil {
 		return nil
 	}
 
@@ -57,11 +65,15 @@ func (m *Module) Init(ctx context.Context) error {
 	pingCtx, cancel := context.WithTimeout(ctx, opts.DialTimeout+opts.ReadTimeout)
 	defer cancel()
 	if err := client.Ping(pingCtx).Err(); err != nil {
-		_ = client.Close()
-		return fmt.Errorf("connect to redis at %s: %w", opts.Addr, err)
+		if m.config.RequireOnStart {
+			_ = client.Close()
+			return fmt.Errorf("connect to redis at %s: %w", opts.Addr, err)
+		}
+		logger.Log().Warnf("redis at %s unreachable at startup, continuing (require_on_start=false): %v",
+			opts.Addr, err)
 	}
 
-	m.client = client
+	m.client.Store(client)
 	logger.Log().Infof("%s module initialized successfully", m.Name())
 	return nil
 }
@@ -72,15 +84,15 @@ func (m *Module) Start(_ context.Context) error {
 	return nil
 }
 
-// Stop closes the connection pool. It is safe to call more than once.
+// Stop closes the connection pool. It is safe to call more than once and
+// concurrently with HealthCheck, Ping and Client.
 func (m *Module) Stop(_ context.Context) error {
 	logger.Log().Infof("stopping %s module", m.Name())
 
-	if m.client == nil {
+	client := m.client.Swap(nil)
+	if client == nil {
 		return nil
 	}
-	client := m.client
-	m.client = nil
 	if err := client.Close(); err != nil {
 		return fmt.Errorf("close redis client: %w", err)
 	}
@@ -89,20 +101,32 @@ func (m *Module) Stop(_ context.Context) error {
 	return nil
 }
 
-// HealthCheck verifies connectivity with PING.
-func (m *Module) HealthCheck(ctx context.Context) error {
-	if m.client == nil {
-		return errors.New("redis not initialized")
+// HealthCheck reports the module's own state: it fails only before Init or
+// after Stop. It does not contact Redis, so a Redis outage does not take the
+// pod out of readiness; use Ping for remote reachability.
+func (m *Module) HealthCheck(_ context.Context) error {
+	if m.client.Load() == nil {
+		return errNotInitialized
+	}
+	return nil
+}
+
+// Ping checks that Redis is reachable (PING). It is meant for diagnostics and
+// is bounded by ctx, or by 2s when ctx has no deadline.
+func (m *Module) Ping(ctx context.Context) error {
+	client := m.client.Load()
+	if client == nil {
+		return errNotInitialized
 	}
 
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, healthCheckTimeout)
+		ctx, cancel = context.WithTimeout(ctx, pingTimeout)
 		defer cancel()
 	}
 
-	if err := m.client.Ping(ctx).Err(); err != nil {
-		return fmt.Errorf("redis health check failed: %w", err)
+	if err := client.Ping(ctx).Err(); err != nil {
+		return fmt.Errorf("redis ping: %w", err)
 	}
 	return nil
 }
@@ -110,10 +134,14 @@ func (m *Module) HealthCheck(ctx context.Context) error {
 // Client returns the Redis client (nil before Init or after Stop).
 // It returns an untyped nil interface in that case, so callers can compare with nil.
 func (m *Module) Client() goredis.UniversalClient {
-	if m == nil || m.client == nil {
+	if m == nil {
 		return nil
 	}
-	return m.client
+	client := m.client.Load()
+	if client == nil {
+		return nil
+	}
+	return client
 }
 
 // clientOptions converts the config into go-redis options.
@@ -163,6 +191,9 @@ func clientOptions(cfg *config.RedisConfig) (*goredis.Options, error) {
 		ReadTimeout:  read,
 		WriteTimeout: write,
 		TLSConfig:    tlsConfig,
+		// Honor caller context deadlines on socket I/O, so a stuck server
+		// cannot hold a request for the full read/write timeout.
+		ContextTimeoutEnabled: true,
 	}, nil
 }
 

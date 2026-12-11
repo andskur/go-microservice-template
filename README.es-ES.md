@@ -375,12 +375,14 @@ Para una guía detallada de desarrollo WebSocket, consulta [docs/WEBSOCKET_GUIDE
 ### Configuración de Redis
 
 El módulo Redis (`internal/redis/`, go-redis v9) está deshabilitado por defecto (`REDIS_ENABLED=true` para activarlo).
-Se conecta en `Init` (PING; el arranque falla si Redis no responde), su `HealthCheck` hace PING (`/health` devuelve 503 si
-Redis cae) y cierra el pool en `Stop`. El cliente se inyecta en los módulos de servicio (`service.WithRedis`) y HTTP
+Hace PING en `Init` (por defecto el arranque falla si Redis no responde; `redis.require_on_start=false` permite arrancar
+y go-redis reconecta después) y cierra el pool en `Stop`. `HealthCheck` solo refleja el estado del propio módulo (falla
+antes de `Init` o tras `Stop`), así que una caída de Redis no devuelve 503 en `/health`; `Ping(ctx)` sirve para
+diagnóstico. Los plazos del contexto del llamador limitan cada comando (`ContextTimeoutEnabled`). El cliente se inyecta en los módulos de servicio (`service.WithRedis`) y HTTP
 (`http.WithRedis`); es `nil` cuando Redis está deshabilitado. `make compose-up` levanta también un contenedor Redis.
 Claves: `redis.address` (`localhost:6379`), `redis.username`, `redis.password`, `redis.db` (`0`), `redis.pool_size`
 (`0` = valor por defecto de go-redis), `redis.min_idle_conns` (`0`), `redis.dial_timeout` (`5s`), `redis.read_timeout`
-(`3s`), `redis.write_timeout` (`3s`), `redis.tls.enabled` (`false`), `redis.tls.ca_file`, `redis.tls.server_name`.
+(`3s`), `redis.write_timeout` (`3s`), `redis.tls.enabled` (`false`), `redis.tls.ca_file`, `redis.tls.server_name`, `redis.require_on_start` (`true`).
 Las variables de entorno siguen el patrón `REDIS_TLS_CA_FILE`. Consulta la tabla completa en [README.md](./README.md#redis-setup).
 
 ### Agregar módulos personalizados

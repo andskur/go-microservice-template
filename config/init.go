@@ -120,6 +120,7 @@ func setDefaults() {
 	viper.SetDefault("redis.tls.enabled", false)
 	viper.SetDefault("redis.tls.ca_file", "")
 	viper.SetDefault("redis.tls.server_name", "")
+	viper.SetDefault("redis.require_on_start", true) // false: start even if Redis is down (reconnects lazily)
 }
 
 // RateLimitRoutes names the routes (swagger operationIds) whose

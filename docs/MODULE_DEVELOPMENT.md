@@ -579,12 +579,17 @@ internal/
 - Consumers must treat a `nil` client as "Redis not available" and degrade gracefully.
 - Example consumer: the HTTP rate limiter (`http.rate_limit.backend: redis`) validates in `Init` that the client is
   present. It does not add Redis to the HTTP module's `HealthCheck`: consumers that degrade gracefully (fail open)
-  must not turn a Redis outage into an unhealthy pod; Redis health is the Redis module's own `HealthCheck`.
-- `Init` fails if `PING` fails; `HealthCheck` runs `PING` (2s timeout when the caller sets none); `Stop` closes the pool
-  and is idempotent.
+  must not turn a Redis outage into an unhealthy pod.
+- `Init` PINGs Redis; if it fails, startup fails when `redis.require_on_start=true` (default), otherwise it logs a warning
+  and go-redis reconnects lazily. `Stop` closes the pool, is idempotent and safe to run concurrently with health checks.
+- Readiness reflects the pod's own state, never upstream health: `HealthCheck` fails only before `Init` or after `Stop`
+  and never contacts Redis, so a Redis outage does not take every pod out of rotation. `Ping(ctx)` checks reachability
+  for diagnostics (2s when the caller sets no deadline).
+- `ContextTimeoutEnabled` is on, so a caller's context deadline bounds each command even when the server stops replying.
 - Tests use [miniredis](https://github.com/alicebob/miniredis) (in-process, no Docker), including TLS via
-  `miniredis.RunTLS` with an `httptest` certificate.
+  `miniredis.RunTLS` with an `httptest` certificate, and a silent TCP listener for the deadline test.
 
+## gRPC Module Patterns
 
 - Module path: `internal/grpc/` (implements `module.Module`).
 - Configuration: `config.GRPCConfig` (`grpc.*` keys) with defaults in `config/init.go`.

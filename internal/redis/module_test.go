@@ -3,11 +3,14 @@ package redis
 import (
 	"context"
 	"encoding/pem"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 
@@ -16,11 +19,12 @@ import (
 
 func testConfig(addr string) *config.RedisConfig {
 	return &config.RedisConfig{
-		Enabled:      true,
-		Address:      addr,
-		DialTimeout:  "1s",
-		ReadTimeout:  "1s",
-		WriteTimeout: "1s",
+		Enabled:        true,
+		RequireOnStart: true,
+		Address:        addr,
+		DialTimeout:    "1s",
+		ReadTimeout:    "1s",
+		WriteTimeout:   "1s",
 	}
 }
 
@@ -56,6 +60,9 @@ func TestModule_Lifecycle(t *testing.T) {
 	if err := mod.HealthCheck(ctx); err != nil {
 		t.Fatalf("HealthCheck: %v", err)
 	}
+	if err := mod.Ping(ctx); err != nil {
+		t.Fatalf("Ping: %v", err)
+	}
 
 	if err := client.Set(ctx, "k", "v", 0).Err(); err != nil {
 		t.Fatalf("SET: %v", err)
@@ -74,9 +81,14 @@ func TestModule_Lifecycle(t *testing.T) {
 	if err := mod.HealthCheck(ctx); err == nil {
 		t.Fatal("HealthCheck after Stop should fail")
 	}
+	if err := mod.Ping(ctx); err == nil {
+		t.Fatal("Ping after Stop should fail")
+	}
 }
 
-func TestModule_HealthCheckFailsWhenServerDown(t *testing.T) {
+// A Redis outage must not fail readiness: HealthCheck reflects the module's
+// own state, Ping reports reachability.
+func TestModule_HealthCheckIgnoresServerOutage(t *testing.T) {
 	ctx := context.Background()
 	srv := miniredis.RunT(t)
 
@@ -88,23 +100,161 @@ func TestModule_HealthCheckFailsWhenServerDown(t *testing.T) {
 
 	srv.Close()
 
-	if err := mod.HealthCheck(ctx); err == nil {
-		t.Fatal("HealthCheck should fail when redis is down")
+	if err := mod.HealthCheck(ctx); err != nil {
+		t.Fatalf("HealthCheck should pass while redis is down: %v", err)
+	}
+	if err := mod.Ping(ctx); err == nil {
+		t.Fatal("Ping should fail when redis is down")
 	}
 }
 
-func TestModule_InitFailsWhenUnreachable(t *testing.T) {
+// startSilentListener accepts TCP connections and never replies, like a stuck server.
+func startSilentListener(t *testing.T) string {
+	t.Helper()
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	var (
+		mu    sync.Mutex
+		conns []net.Conn
+	)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	return ln.Addr().String()
+}
+
+func TestModule_ContextDeadlineBoundsCalls(t *testing.T) {
+	addr := startSilentListener(t)
+	cfg := testConfig(addr)
+	cfg.RequireOnStart = false
+	cfg.ReadTimeout = "10s" // far above the deadlines below
+	cfg.WriteTimeout = "10s"
+	mod := NewModule(cfg)
+
+	// Init's PING is bounded by the caller context, not by read_timeout.
+	initCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := mod.Init(initCtx); err != nil {
+		t.Fatalf("Init with require_on_start=false: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Init took %v, want about 300ms", elapsed)
+	}
+	t.Cleanup(func() { _ = mod.Stop(context.Background()) })
+
+	tests := []struct {
+		call func(ctx context.Context) error
+		name string
+		ctx  time.Duration // 0 = no caller deadline
+		max  time.Duration
+	}{
+		{name: "GET with 300ms ctx", ctx: 300 * time.Millisecond, max: 1500 * time.Millisecond,
+			call: func(ctx context.Context) error { return mod.Client().Get(ctx, "k").Err() }},
+		{name: "Ping without deadline uses 2s", max: 3500 * time.Millisecond, call: mod.Ping},
+		{name: "HealthCheck does no I/O", max: 100 * time.Millisecond, call: mod.HealthCheck},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			if tt.ctx > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tt.ctx)
+				defer cancel()
+			}
+			start := time.Now()
+			err := tt.call(ctx)
+			elapsed := time.Since(start)
+			if elapsed > tt.max {
+				t.Fatalf("call took %v, want <= %v (err %v)", elapsed, tt.max, err)
+			}
+			if tt.name != "HealthCheck does no I/O" && err == nil {
+				t.Fatal("expected timeout error from silent server")
+			}
+			if tt.name == "HealthCheck does no I/O" && err != nil {
+				t.Fatalf("HealthCheck: %v", err)
+			}
+		})
+	}
+}
+
+func TestModule_InitWhenUnreachable(t *testing.T) {
 	srv := miniredis.RunT(t)
 	addr := srv.Addr()
 	srv.Close()
 
-	mod := NewModule(testConfig(addr))
-	if err := mod.Init(context.Background()); err == nil {
-		t.Fatal("Init should fail when redis is unreachable")
+	tests := []struct {
+		name           string
+		requireOnStart bool
+		wantErr        bool
+	}{
+		{name: "require_on_start=true fails", requireOnStart: true, wantErr: true},
+		{name: "require_on_start=false starts", requireOnStart: false},
 	}
-	if mod.Client() != nil {
-		t.Fatal("Client() should be nil after failed Init")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig(addr)
+			cfg.RequireOnStart = tt.requireOnStart
+			mod := NewModule(cfg)
+			t.Cleanup(func() { _ = mod.Stop(context.Background()) })
+
+			err := mod.Init(context.Background())
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Init error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if (mod.Client() != nil) == tt.wantErr {
+				t.Fatalf("Client() = %v after Init (wantErr %v)", mod.Client(), tt.wantErr)
+			}
+			if !tt.wantErr {
+				if err := mod.HealthCheck(context.Background()); err != nil {
+					t.Fatalf("HealthCheck: %v", err)
+				}
+			}
+		})
 	}
+}
+
+func TestModule_StopConcurrentWithHealthCheck(t *testing.T) {
+	ctx := context.Background()
+	srv := miniredis.RunT(t)
+	mod := NewModule(testConfig(srv.Addr()))
+	if err := mod.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				_ = mod.HealthCheck(ctx)
+				_ = mod.Client()
+			}
+		}()
+	}
+	if err := mod.Stop(ctx); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	wg.Wait()
 }
 
 func TestModule_InitAuth(t *testing.T) {
@@ -235,6 +385,9 @@ func TestClientOptions(t *testing.T) {
 			}
 			if opts.DialTimeout <= 0 || opts.ReadTimeout <= 0 || opts.WriteTimeout <= 0 {
 				t.Fatalf("timeouts not set: %+v", opts)
+			}
+			if !opts.ContextTimeoutEnabled {
+				t.Fatal("ContextTimeoutEnabled must be true so caller deadlines bound socket I/O")
 			}
 		})
 	}
