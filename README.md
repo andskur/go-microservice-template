@@ -606,6 +606,7 @@ See [docs/MODULE_DEVELOPMENT.md](./docs/MODULE_DEVELOPMENT.md#kubernetes-probes)
 Optional, off by default. When enabled, the Sentry module ([getsentry/sentry-go](https://github.com/getsentry/sentry-go)) reports:
 
 - panics recovered by the HTTP `Recovery` middleware and the gRPC recovery interceptor (tagged with `transport`, `http.method`/`http.path` or `grpc.method`; `http.path` is the matched swagger route template, e.g. `/api/v1/users/{id}`, never the raw path);
+- NATS consumer handler panics, by panic type only (tagged with `transport=nats`, `nats.stream`, `nats.durable`; never the subject or payload);
 - module failures: runtime failures of servers (`module.Failer`), `Start`/`Stop` errors and initialization errors.
 
 | Key | Env var | Default | Description |

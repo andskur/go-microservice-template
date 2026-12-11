@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"go.opentelemetry.io/otel/codes"
 
+	"microservice-template/internal/reporter"
 	"microservice-template/pkg/logger"
 )
 
@@ -111,6 +112,12 @@ func (m *Module) messageHandler(sub subscription, cfg jetstream.ConsumerConfig) 
 		ctx, span := startConsumerSpan(m.runCtx, msg.Subject(), sub.durable, msg.Headers())
 		defer span.End()
 
+		// Only config names are tagged: the subject may carry message data.
+		ctx = reporter.WithScope(ctx)
+		reporter.SetTag(ctx, "transport", "nats")
+		reporter.SetTag(ctx, "nats.stream", sub.stream)
+		reporter.SetTag(ctx, "nats.durable", sub.durable)
+
 		err := m.safeHandle(ctx, sub.handler, msg)
 		if err != nil {
 			span.RecordError(err)
@@ -125,12 +132,14 @@ func (m *Module) messageHandler(sub subscription, cfg jetstream.ConsumerConfig) 
 
 // safeHandle runs the handler, converting panics into permanent errors. The
 // stack and the panic value's type are logged so poison messages can be
-// debugged; the panic value itself is not logged, traced or sent as the Term
-// reason, because it may carry payload data.
+// debugged; the panic value itself is not logged, traced, reported or sent as
+// the Term reason, because it may carry payload data. The error reporter gets
+// the panic's type only.
 func (m *Module) safeHandle(ctx context.Context, handler Handler, msg jetstream.Msg) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			logger.Log().Errorf("nats: handler panic (%T) on %s\n%s", r, msg.Subject(), debug.Stack())
+			reporter.OrNop(m.reporter).Recover(ctx, fmt.Sprintf("nats handler panic of type %T", r))
 			err = Permanent(errors.New("handler panic"))
 		}
 	}()

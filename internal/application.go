@@ -241,6 +241,7 @@ func (app *App) registerNATS(ctx context.Context) error {
 	logger.Log().Info("nats enabled, registering nats module")
 
 	app.nats = natsmod.NewModule(app.config.NATS)
+	app.nats.SetErrorReporter(app.reporter)
 	app.modules.Register(app.nats)
 	if err := app.nats.Init(ctx); err != nil {
 		return fmt.Errorf("init nats module: %w", err)
