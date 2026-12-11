@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/gofrs/uuid"
-	"github.com/pgvector/pgvector-go"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
@@ -86,46 +85,5 @@ func TestIntegration_PostgresRepository_Users(t *testing.T) {
 	missing := &models.User{Email: "missing-" + email}
 	if err := repo.UserBy(missing, Email); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("UserBy(missing) error = %v, want sql.ErrNoRows", err)
-	}
-}
-
-func TestIntegration_Documents_PgvectorExample(t *testing.T) {
-	db := newIntegrationDB(t)
-	ctx := context.Background()
-
-	var exists bool
-	if err := db.NewRaw("SELECT to_regclass('documents') IS NOT NULL").Scan(ctx, &exists); err != nil {
-		t.Fatalf("check documents table: %v", err)
-	}
-	if !exists {
-		t.Skip("documents table missing (pgvector example is opt-in, see docs/examples/pgvector); skipping")
-	}
-
-	near := &models.Document{Content: "near", Embedding: pgvector.NewVector([]float32{1, 0, 0})}
-	far := &models.Document{Content: "far", Embedding: pgvector.NewVector([]float32{0, 1, 0})}
-	docs := []*models.Document{near, far}
-	if _, err := db.NewInsert().Model(&docs).Exec(ctx); err != nil {
-		t.Fatalf("insert documents: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = db.NewDelete().Model((*models.Document)(nil)).
-			Where("uuid IN (?)", bun.List([]uuid.UUID{near.UUID, far.UUID})).Exec(context.Background())
-	})
-
-	query := pgvector.NewVector([]float32{0.9, 0.1, 0})
-	var nearest models.Document
-	err := db.NewSelect().Model(&nearest).
-		Where("uuid IN (?)", bun.List([]uuid.UUID{near.UUID, far.UUID})).
-		OrderExpr("embedding <=> ?", query).
-		Limit(1).
-		Scan(ctx)
-	if err != nil {
-		t.Fatalf("nearest neighbor query: %v", err)
-	}
-	if nearest.UUID != near.UUID {
-		t.Fatalf("nearest = %q, want %q", nearest.Content, near.Content)
-	}
-	if got := nearest.Embedding.Slice(); len(got) != models.DocumentEmbeddingDims || got[0] != 1 {
-		t.Fatalf("embedding round trip = %v", got)
 	}
 }
