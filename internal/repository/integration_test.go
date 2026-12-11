@@ -78,6 +78,14 @@ func TestIntegration_PostgresRepository_Users(t *testing.T) {
 		}
 	}
 
+	// A scan without the status column must not fail in AfterScanRow.
+	partial := &models.User{}
+	err := db.NewSelect().Model(partial).Column("uuid", "email").
+		Where("uuid = ?", created.UUID).Scan(context.Background())
+	if err != nil || partial.UUID != created.UUID {
+		t.Fatalf("partial select: user=%+v err=%v", partial, err)
+	}
+
 	if err := repo.CreateUser(&models.User{Email: email, Name: "Dup"}); err == nil {
 		t.Fatal("expected unique violation for duplicate email")
 	}

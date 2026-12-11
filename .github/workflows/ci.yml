@@ -16,6 +16,25 @@ jobs:
   ci:
     name: Generate, lint, test, build, vulncheck
     runs-on: ubuntu-latest
+    services:
+      # Same image as docker-compose.yml (PostgreSQL 16; the pgvector files are unused by the
+      # template migrations). Runs the repository integration tests and the migration cycle.
+      postgres:
+        image: pgvector/pgvector:0.8.1-pg16@sha256:33198da2828a14c30348d2ccb4750833d5ed9a44c88d840a0e523d7417120337
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      # Non-superuser that owns its database, like a service login on managed Postgres,
+      # so migrations needing extra privileges (e.g. CREATE EXTENSION) fail here first.
+      # Integration tests skip when this is unset; in CI they always run.
+      TEST_DATABASE_URL: postgres://app:app@localhost:5432/app?sslmode=disable
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,7 +63,32 @@ jobs:
       - name: Lint Go (golangci-lint, pinned)
         run: make lint
 
-      - name: Test (race detector)
+      - name: Create test database role
+        run: |
+          docker exec -i "${{ job.services.postgres.id }}" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE app LOGIN CREATEDB PASSWORD 'app'" \
+            -c "CREATE DATABASE app OWNER app"
+
+      # Up and down -all with the golang-migrate CLI (pinned via MIGRATE_VERSION in the
+      # Makefile), then up again with the service's embedded `migrate up`, the command
+      # the deploy Job runs. CREATEDB is for the internal/dbmigrate scratch databases.
+      - name: Migrations up, down -all, up
+        env:
+          # database.* config for the service's own `migrate` subcommand.
+          DATABASE_HOST: localhost
+          DATABASE_PORT: "5432"
+          DATABASE_USER: app
+          DATABASE_PASSWORD: app
+          DATABASE_NAME: app
+          DATABASE_SSL_MODE: disable
+        run: |
+          make migrate-install
+          ./bin/migrate -path db/migrations -database "$TEST_DATABASE_URL" up
+          ./bin/migrate -path db/migrations -database "$TEST_DATABASE_URL" down -all
+          go run ./cmd migrate up
+          go run ./cmd migrate version
+
+      - name: Test (race detector, with database integration tests)
         run: make test
 
       - name: Build
@@ -66,7 +110,7 @@ jobs:
       - name: Smoke test /health
         run: |
           docker run -d --name svc -p 8080:8080 -e HTTP_ENABLED=true service:ci
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/health; then echo; exit 0; fi
             sleep 1
           done
