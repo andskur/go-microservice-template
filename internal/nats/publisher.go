@@ -121,7 +121,7 @@ func (m *Module) publishWithRetry(ctx context.Context, msg *natsgo.Msg,
 		if ctx.Err() != nil || attempt == attempts {
 			break
 		}
-		logger.Log().Warnf("nats publish to %s failed (attempt %d/%d), retrying in %s: %v",
+		logger.FromContext(ctx).Warnf("nats publish to %s failed (attempt %d/%d), retrying in %s: %v",
 			msg.Subject, attempt, attempts, wait, err)
 
 		timer := time.NewTimer(wait)
