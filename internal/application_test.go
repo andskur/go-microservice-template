@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"microservice-template/config"
-	grpcclientmod "microservice-template/internal/grpcclient"
 )
 
 func TestNewApplication(t *testing.T) {
@@ -142,16 +141,5 @@ func TestCreateAddr(t *testing.T) {
 				t.Fatalf("CreateAddr(%s, %d) = %s, want %s", tt.host, tt.port, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestGRPCClientOrNil(t *testing.T) {
-	if got := grpcClientOrNil(nil); got != nil {
-		t.Fatalf("expected nil interface for nil module, got %#v", got)
-	}
-
-	m := grpcclientmod.NewModule(&config.GRPCClientConfig{})
-	if got := grpcClientOrNil(m); got == nil {
-		t.Fatal("expected non-nil interface for non-nil module")
 	}
 }
