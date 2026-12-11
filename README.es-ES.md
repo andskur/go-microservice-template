@@ -231,7 +231,8 @@ make test-http           # Ejecutar pruebas del módulo HTTP
   health check del módulo HTTP no depende de Redis
 - `http.rate_limit.routes.<nombre>.{rate,period,burst,match}` - Límite por ruta (por `operationId` o `"POST /ruta"`)
 - `http.rate_limit.session.header` / `.cookie` - ID de sesión opcional, limitado además de la IP
-- `http.rate_limit.client_ip_header` (predeterminado `Ali-Cdn-Real-Ip`) - Solo se lee si el par TCP está en
+- `http.rate_limit.client_ip_header` (predeterminado vacío = desactivado; p. ej. `Ali-Cdn-Real-Ip` detrás de
+  Alibaba Cloud CDN, solo si el proxy sobrescribe esa cabecera) - Solo se lee si el par TCP está en
   `http.rate_limit.trusted_proxies`; `X-Forwarded-For` solo con `http.rate_limit.trust_forwarded_for=true`
 - `http.rate_limit.redis.key_prefix` - Prefijo de las claves en Redis (predeterminado `rl:`)
 - Las respuestas 429 incluyen `Retry-After`
@@ -240,8 +241,9 @@ make test-http           # Ejecutar pruebas del módulo HTTP
 **Nota de migración (cambio incompatible): `X-Forwarded-For` ahora es opcional.** Antes se leía `X-Forwarded-For`
 siempre que `http.rate_limit.trusted_proxies` estaba configurado. Ahora solo se lee con
 `http.rate_limit.trust_forwarded_for: true` (env `HTTP_RATE_LIMIT_TRUST_FORWARDED_FOR=true`). Si configuras
-`trusted_proxies` y dependías de `X-Forwarded-For`, actívalo (o configura `http.rate_limit.client_ip_header`); si no,
-todos los clientes detrás del proxy comparten un mismo límite.
+`trusted_proxies` y dependías de `X-Forwarded-For`, actívalo (o configura `http.rate_limit.client_ip_header`).
+`trusted_proxies` sin ninguno de los dos ahora falla al arrancar, en vez de poner a todos los clientes detrás del
+proxy en un mismo límite.
 
 Para una guía detallada de desarrollo HTTP que incluye agregar nuevos endpoints, autenticación y middleware, consulta [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).
 

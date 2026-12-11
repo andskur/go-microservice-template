@@ -127,10 +127,11 @@ http:
     requests_per_sec: 100.0   # per client IP
     burst: 20
     idle_ttl: "5m"            # evict limiters of idle clients
-    client_ip_header: "Ali-Cdn-Real-Ip" # read only from trusted_proxies
+    client_ip_header: ""      # off by default; e.g. "Ali-Cdn-Real-Ip", read only from trusted_proxies
     trusted_proxies:          # direct peers (e.g. the ingress) whose client IP header is honored
       - "10.0.0.0/8"
     trust_forwarded_for: false # opt-in: also walk X-Forwarded-For from trusted peers
+                              # (trusted_proxies needs client_ip_header or this, or Init fails)
     backend: memory           # memory (per replica) | redis (shared; needs redis.enabled)
     fail_open: true           # redis errors: allow (true) or 503 (false)
     redis:
@@ -207,9 +208,9 @@ HTTP_AUTH_SERVICE_TIMEOUT="5s"
 | `rate_limit.enabled` | bool | false | Enable rate limiting |
 | `rate_limit.requests_per_sec` | float64 | 100.0 | Requests per second |
 | `rate_limit.burst` | int | 20 | Burst size |
-| `rate_limit.idle_ttl` | string | "5m" | Evict per-client limiters idle this long |
+| `rate_limit.idle_ttl` | string | "5m" | Evict per-client limiters idle this long, once their bucket has refilled |
 | `rate_limit.trusted_proxies` | []string | [] | Direct peers (IPs/CIDRs) whose client IP header is honored |
-| `rate_limit.client_ip_header` | string | "Ali-Cdn-Real-Ip" | Client IP header, read only from trusted proxies |
+| `rate_limit.client_ip_header` | string | "" | Client IP header (e.g. `Ali-Cdn-Real-Ip`), read only from trusted proxies; set it only when the proxy overwrites it |
 | `rate_limit.trust_forwarded_for` | bool | false | Opt-in: walk `X-Forwarded-For` from trusted proxies |
 | `rate_limit.backend` | string | "memory" | `memory` (per replica) or `redis` (shared across replicas; requires `redis.enabled`) |
 | `rate_limit.fail_open` | bool | true | On Redis errors allow the request (`true`) or return 503 (`false`) |
@@ -626,7 +627,11 @@ in `config.RateLimitRoutes()` (or call `config.SetRateLimitRouteDefaults`) to se
 route with `rate: 0` uses the default limit.
 
 **Client IP behind a CDN.** The client IP resolver (`internal/http/clientip`, reusable by handlers) uses the TCP
-peer, unless the peer is inside `trusted_proxies`; then it reads `client_ip_header` (default `Ali-Cdn-Real-Ip`). A
+peer, unless the peer is inside `trusted_proxies`; then it reads `client_ip_header` (off by default; the gateway behind
+Alibaba Cloud CDN sets `HTTP_RATE_LIMIT_CLIENT_IP_HEADER=Ali-Cdn-Real-Ip`). Set the header only when the trusted proxy
+overwrites it: most proxies (ingress-nginx, AWS ALB, plain nginx) pass unknown client headers through, so clients could
+pick their own IP and get a new bucket per request. `trusted_proxies` with neither the header nor
+`trust_forwarded_for` fails Init. A
 header from any other peer is ignored, so clients cannot pick their IP. `X-Forwarded-For` is read only with
 `trust_forwarded_for: true` (right-most hop that is not a trusted proxy). In Kubernetes (CDN -> SLB -> ingress -> pod)
 the pod's peer is the ingress, so:

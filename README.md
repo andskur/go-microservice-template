@@ -234,11 +234,14 @@ make test-http           # Run HTTP module tests
   routes: list your operationIds in `config.RateLimitRoutes()` (e.g. `HTTP_RATE_LIMIT_ROUTES_CREATESIGNUP_RATE=5`).
 - `http.rate_limit.session.header` / `http.rate_limit.session.cookie` - Optional session id source (e.g.
   `X-Session-Id`, `cc_sid`). When present, the request is limited per session as well as per IP.
-- `http.rate_limit.client_ip_header` - Client IP header set by the CDN/proxy (default: `Ali-Cdn-Real-Ip`), read only
-  when the TCP peer is in `http.rate_limit.trusted_proxies` (default: none, so the TCP peer IP is used)
+- `http.rate_limit.client_ip_header` - Client IP header set by the CDN/proxy (default: empty = off; e.g.
+  `Ali-Cdn-Real-Ip` behind Alibaba Cloud CDN), read only when the TCP peer is in `http.rate_limit.trusted_proxies`
+  (default: none, so the TCP peer IP is used). Set it only when that proxy overwrites the header: most proxies pass
+  unknown client headers through, and clients could then pick their own IP
 - `http.rate_limit.trust_forwarded_for` - Opt-in: also read `X-Forwarded-For` from trusted proxies (right-most hop
   that is not a trusted proxy) when the client IP header is absent (default: false)
-- `http.rate_limit.idle_ttl` - Evict limiters of clients idle this long (default: 5m; memory backend only)
+- `http.rate_limit.idle_ttl` - Evict limiters of clients idle this long once their bucket has refilled (default: 5m;
+  memory backend only; a route with a longer period keeps its limit)
 - `http.rate_limit.backend` - `memory` (per replica, default) or `redis` (limits shared across replicas; GCRA in one
   Lua script call; requires `redis.enabled=true`, otherwise startup fails)
 - `http.rate_limit.redis.key_prefix` - Prefix of the Redis limiter keys (default: `rl:`)
@@ -254,7 +257,8 @@ make test-http           # Run HTTP module tests
 **Migration note (breaking): `X-Forwarded-For` is now opt-in.** Earlier versions read `X-Forwarded-For` whenever
 `http.rate_limit.trusted_proxies` was set. Now it is read only with `http.rate_limit.trust_forwarded_for: true`
 (env `HTTP_RATE_LIMIT_TRUST_FORWARDED_FOR=true`). If you set `trusted_proxies` and relied on `X-Forwarded-For`, enable
-it (or configure `http.rate_limit.client_ip_header`), otherwise all clients behind the proxy share one bucket.
+it (or configure `http.rate_limit.client_ip_header`). `trusted_proxies` with neither of them now fails at startup,
+instead of putting all clients behind the proxy in one bucket.
 
 For detailed HTTP development guide including adding new endpoints, authentication, and middleware, see [docs/HTTP_SWAGGER_GUIDE.md](./docs/HTTP_SWAGGER_GUIDE.md).
 
