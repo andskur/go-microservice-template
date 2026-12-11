@@ -33,7 +33,7 @@ A minimal Go microservice template with Cobra/Viper CLI wiring, ldflags-driven v
 
 ## Features
 - Simple, small footprint using standard libs plus Cobra/Viper/logrus.
-- **Module system** for optional components (repository, service, HTTP, gRPC server/client, WebSocket, health port).
+- **Module system** for optional components (repository, service, HTTP, gRPC server, named gRPC clients, WebSocket, NATS JetStream, health port).
 - **HTTP REST API** with Swagger/OpenAPI spec-first approach using go-swagger.
 - **gRPC API** with protocol buffer code generation and health checks.
 - Version metadata injected via ldflags (`pkg/version`).
@@ -50,11 +50,11 @@ go-microservice-template/
 ├── cmd/                        # CLI entry + commands
 ├── config/                     # Viper defaults and scheme
 ├── db/migrations/              # Database migration files (golang-migrate)
-├── docs/                       # Guides (HTTP_SWAGGER, GRPC, WEBSOCKET, MODULE_DEVELOPMENT, TEMPLATE_SYNC)
+├── docs/                       # Guides (HTTP_SWAGGER, GRPC, WEBSOCKET, NATS, MODULE_DEVELOPMENT, TEMPLATE_SYNC)
 ├── internal/
 │   ├── application.go          # App wiring + module registration
 │   ├── grpc/                   # gRPC module (server, interceptors, handlers)
-│   ├── grpcclient/             # gRPC client module (wraps pkg/userservice)
+│   ├── grpcclient/             # Named gRPC client modules (one per peer; example users client)
 │   ├── health/                 # Plaintext health port (Kubernetes probes)
 │   ├── http/                   # HTTP module (handlers, middleware, auth)
 │   ├── module/                 # Module interface/manager

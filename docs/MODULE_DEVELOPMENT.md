@@ -28,7 +28,7 @@ type Module interface {
 
 Modules that run background work which can fail after `Start` returned (e.g. a network server) may also implement
 `module.Failer` (`Failed() <-chan error`); the manager watches that channel and any error stops the application with a
-non-zero exit. The HTTP, gRPC and WebSocket modules implement it.
+non-zero exit. The HTTP, gRPC, WebSocket and health-port modules implement it.
 
 ## Creating a Module
 

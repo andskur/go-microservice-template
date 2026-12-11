@@ -35,13 +35,13 @@ Una plantilla mínima de microservicios en Go con conexión CLI de Cobra/Viper, 
 
 ## Características
 - Simple, pequeña huella usando libs estándar más Cobra/Viper/logrus.
-- **Sistema de módulos** para componentes opcionales (repositorio, servicio, HTTP, servidor/cliente gRPC, WebSocket, puerto de salud).
+- **Sistema de módulos** para componentes opcionales (repositorio, servicio, HTTP, servidor gRPC, clientes gRPC con nombre, WebSocket, NATS JetStream, puerto de salud).
 - **API REST HTTP** con enfoque de especificación Swagger/OpenAPI primero usando go-swagger.
 - **API gRPC** con generación de código de buffers de protocolo y chequeos de salud.
 - Metadatos de versión inyectados vía ldflags (`pkg/version`).
 - Registro estructurado vía singleton `pkg/logger`.
 - Objetivos Makefile para build/run/lint/test/tidy/update/generate.
-- Pipeline CI: generate/lint/test/build/vulncheck en PRs y `main`; pipeline de lanzamiento auto-etiqueta (semver `vX.Y.Z`) en `main` y publica un lanzamiento en GitHub (solo código fuente).
+- Pipeline CI: generate/lint/test/build/vulncheck en PRs y `main`; pipeline de lanzamiento auto-etiqueta (semver `vX.Y.Z`) en `main`, publica un lanzamiento en GitHub y, si hay un registro configurado, publica la imagen con la misma etiqueta.
 - Pruebas incluidas para conexión CLI, valores predeterminados de config, versionamiento, singleton logger, helpers, módulos HTTP y gRPC.
 - Amigable para renombrar: un solo nombre de marcador de posición con objetivo automatizado `make rename`.
 
@@ -52,14 +52,15 @@ go-microservice-template/
 ├── cmd/                        # Entrada CLI + comandos
 ├── config/                     # Predeterminados de Viper y esquema
 ├── db/migrations/              # Archivos de migración de base de datos (golang-migrate)
-├── docs/                       # Guías (HTTP_SWAGGER, GRPC, WEBSOCKET, MODULE_DEVELOPMENT, TEMPLATE_SYNC)
+├── docs/                       # Guías (HTTP_SWAGGER, GRPC, WEBSOCKET, NATS, MODULE_DEVELOPMENT, TEMPLATE_SYNC)
 ├── internal/
 │   ├── application.go          # Conexión de App + registro de módulos
 │   ├── grpc/                   # Módulo gRPC (servidor, interceptores, manejadores)
-│   ├── grpcclient/             # Módulo cliente gRPC (envuelve pkg/userservice)
+│   ├── grpcclient/             # Módulos cliente gRPC con nombre (uno por servicio par; cliente users de ejemplo)
 │   ├── health/                 # Puerto de salud en texto plano (sondas de Kubernetes)
 │   ├── http/                   # Módulo HTTP (manejadores, middleware, autenticación)
 │   ├── module/                 # Interfaz/gestor de módulos
+│   ├── nats/                   # Módulo NATS JetStream (opcional)
 │   ├── redis/                  # Módulo cliente Redis (opcional)
 │   ├── repository/             # Módulo de repositorio (opcional)
 │   ├── service/                # Módulo de lógica de negocio
@@ -648,7 +649,7 @@ Esta es una plantilla básica y genérica de microservicios en Go diseñada para
 ## CI/CD
 - Flujos de trabajo: `.github/workflows/ci.yml` y `.github/workflows/release.yml`.
   - CI (`ci.yml`): en PRs y `main`, con Go 1.26 y acciones fijadas por SHA de commit, ejecuta `make generate`, una verificación de `go mod tidy`, validación swagger/buf, `make lint`, `make test` (race), `make build` y `make vuln`; un segundo job construye la imagen Docker (sin publicar) y prueba `/health`.
-  - Lanzamiento (`release.yml`): en `main`, vuelve a ejecutar generate/lint/test/build/vuln, calcula la siguiente etiqueta semver a partir de los commits convencionales desde la última etiqueta `v*` (`BREAKING CHANGE`/`tipo!:` → major, `feat` → minor, si no patch; primer lanzamiento `v1.0.0`), empuja la etiqueta y crea un lanzamiento en GitHub con notas autogeneradas (solo código fuente). Usa `GITHUB_TOKEN`; no se necesitan secretos adicionales.
+  - Lanzamiento (`release.yml`): en `main`, vuelve a ejecutar generate/swagger-validate/lint/test/build/vuln, calcula la siguiente etiqueta semver `vX.Y.Z` a partir de los mensajes completos de los commits convencionales desde la última etiqueta (`BREAKING CHANGE`/`tipo!:` → major, `feat` → minor, si no patch; reglas en `scripts/semver-bump.sh`; primer lanzamiento `v1.0.0`), empuja la etiqueta y crea un lanzamiento en GitHub con notas autogeneradas. Después puede publicar la imagen Docker con la misma etiqueta (`REGISTRY`, `REGISTRY_NAMESPACE`, `REGISTRY_USERNAME`, `REGISTRY_PASSWORD`) y actualizar `image.tag` en un repositorio GitOps (`DEPLOY_REPO`, `DEPLOY_TOKEN`); ambos pasos son opcionales y se omiten con un aviso si no están configurados. Sin configuración extra usa solo `GITHUB_TOKEN` y el lanzamiento es solo de código fuente. Detalles en el README en inglés ("Releases and images").
 - Protección de ramas (recomendado): exige que las verificaciones de CI pasen antes de fusionar en `main` y limita pushes directos.
 
 ## Generación de código
