@@ -587,7 +587,7 @@ Your module's `HealthCheck` decides whether the pod gets traffic. Follow these r
 
 ### Shutdown order
 
-1. `App.Stop` calls `module.Manager.BeginShutdown()`: `/health` and `/ready` return 503 from here on.
+1. `App.Stop` calls `module.Manager.BeginShutdown()`: `/ready` returns 503 from here on; `/health` (liveness) stays 200 until the health listener closes.
 2. If `health.shutdown_delay` is set (e.g. `5s`), the app waits that long with every transport still serving, so the endpoints controller removes the pod before connections are refused.
 3. Modules stop in reverse registration order; the health module is registered first, so it stops last.
 
