@@ -42,10 +42,14 @@ cp docs/examples/pgvector/documents_pgvector.down.sql db/migrations/000004_docum
 
 Change `vector(3)` to the dimension of your embedding model (e.g. 384, 768, 1536).
 
+Then delete `TestNoPgvectorByDefault` in `internal/dbmigrate/dbmigrate_test.go`: it guards
+the template's opt-out, and the copied migration mentions `CREATE EXTENSION vector` in its
+error text, so the test would fail.
+
 ## 3. Add the model
 
 ```bash
-go get github.com/pgvector/pgvector-go@latest
+go get github.com/pgvector/pgvector-go@v0.4.1
 ```
 
 `internal/models/document.go`:
