@@ -43,6 +43,9 @@ func TestNATSAuthFromEnv(t *testing.T) {
 	t.Setenv("NATS_PASSWORD", "secret-from-env")
 	t.Setenv("NATS_TOKEN", "token-from-env")
 	t.Setenv("NATS_CREDS_FILE", "/etc/nats/app.creds")
+	t.Setenv("NATS_TLS_CA_FILE", "/etc/nats/ca.pem")
+	t.Setenv("NATS_TLS_CERT_FILE", "/etc/nats/tls.crt")
+	t.Setenv("NATS_TLS_KEY_FILE", "/etc/nats/tls.key")
 
 	cfg := loadFromEnv(t)
 	if cfg.NATS == nil {
@@ -64,6 +67,10 @@ func TestNATSAuthFromEnv(t *testing.T) {
 	if n.CredsFile != "/etc/nats/app.creds" {
 		t.Errorf("creds_file = %q, want /etc/nats/app.creds", n.CredsFile)
 	}
+	want := NATSTLSConfig{CAFile: "/etc/nats/ca.pem", CertFile: "/etc/nats/tls.crt", KeyFile: "/etc/nats/tls.key"}
+	if n.TLS != want {
+		t.Errorf("tls = %+v, want %+v", n.TLS, want)
+	}
 }
 
 // TestNATSScalarKeysHaveDefaults guards the env mapping: every scalar
@@ -73,13 +80,22 @@ func TestNATSScalarKeysHaveDefaults(t *testing.T) {
 	viper.Reset()
 	setDefaults()
 
-	typ := reflect.TypeFor[NATSConfig]()
+	checkScalarDefaults(t, "nats", reflect.TypeFor[NATSConfig]())
+}
+
+// checkScalarDefaults reports every scalar field of typ (recursing into
+// nested structs) whose viper key has no default.
+func checkScalarDefaults(t *testing.T, prefix string, typ reflect.Type) {
+	t.Helper()
 	for i := range typ.NumField() {
 		f := typ.Field(i)
-		if k := f.Type.Kind(); k == reflect.Slice || k == reflect.Map || k == reflect.Struct || k == reflect.Pointer {
+		key := prefix + "." + f.Tag.Get("mapstructure")
+		if k := f.Type.Kind(); k == reflect.Struct {
+			checkScalarDefaults(t, key, f.Type)
+			continue
+		} else if k == reflect.Slice || k == reflect.Map || k == reflect.Pointer {
 			continue // lists come from a config file
 		}
-		key := "nats." + f.Tag.Get("mapstructure")
 		if !viper.IsSet(key) {
 			t.Errorf("%s (%s) has no default, so %s is ignored", key, f.Name,
 				strings.ToUpper(strings.ReplaceAll(key, ".", "_")))

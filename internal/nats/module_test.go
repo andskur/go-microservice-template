@@ -179,6 +179,10 @@ func TestModule_InitErrors(t *testing.T) {
 		{name: "backoff exceeds max deliver", mutate: func(c *config.NATSConfig) {
 			c.Consumers[0].Backoff = []string{"1s", "2s", "3s"}
 		}},
+		{name: "user and token", mutate: func(c *config.NATSConfig) { c.User, c.Password, c.Token = "u", "p", "t" }},
+		{name: "token and creds file", mutate: func(c *config.NATSConfig) { c.Token, c.CredsFile = "t", "/x.creds" }},
+		{name: "user without password", mutate: func(c *config.NATSConfig) { c.User = "u" }},
+		{name: "tls cert without key", mutate: func(c *config.NATSConfig) { c.TLS.CertFile = "/tls.crt" }},
 		{name: "unreachable server", mutate: func(c *config.NATSConfig) {
 			c.URL = "nats://127.0.0.1:1"
 			c.ConnectTimeout = "200ms"
@@ -585,9 +589,16 @@ func TestSafeHandle_PanicLogsStack(t *testing.T) {
 		t.Fatalf("expected permanent error, got %v", err)
 	}
 
+	if strings.Contains(err.Error(), "boom") {
+		t.Errorf("panic value leaked into the Term reason: %v", err)
+	}
+
 	var found bool
 	for _, e := range hook.AllEntries() {
-		if e.Level == logrus.ErrorLevel && strings.Contains(e.Message, "handler panic on "+testSubject) {
+		if strings.Contains(e.Message, "boom") {
+			t.Errorf("panic value leaked into the log: %s", e.Message)
+		}
+		if e.Level == logrus.ErrorLevel && strings.Contains(e.Message, "handler panic (string) on "+testSubject) {
 			found = true
 			if !strings.Contains(e.Message, "panickingHandler") || !strings.Contains(e.Message, "goroutine") {
 				t.Errorf("panic log has no stack trace:\n%s", e.Message)

@@ -101,6 +101,9 @@ func setDefaults() {
 	viper.SetDefault("nats.password", "")
 	viper.SetDefault("nats.token", "")
 	viper.SetDefault("nats.creds_file", "")
+	viper.SetDefault("nats.tls.ca_file", "")   // empty = system CA pool
+	viper.SetDefault("nats.tls.cert_file", "") // client cert for mTLS (with key_file)
+	viper.SetDefault("nats.tls.key_file", "")
 	viper.SetDefault("nats.connect_timeout", "5s")
 	viper.SetDefault("nats.reconnect_wait", "2s")
 	viper.SetDefault("nats.max_reconnects", -1) // reconnect forever

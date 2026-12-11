@@ -144,11 +144,20 @@ type NATSConfig struct {
 	PublishTimeout   string               `mapstructure:"publish_timeout"`    // Per-attempt publish ack timeout
 	PublishRetryWait string               `mapstructure:"publish_retry_wait"` // Initial publish retry backoff (doubles)
 	NakDelay         string               `mapstructure:"nak_delay"`          // Redelivery delay after handler error
+	TLS              NATSTLSConfig        `mapstructure:"tls"`                // Custom CA and client certificate (mTLS)
 	Streams          []NATSStreamConfig   `mapstructure:"streams"`            // Streams created/updated on Init
 	Consumers        []NATSConsumerConfig `mapstructure:"consumers"`          // Durable pull consumers created/updated on Init
 	MaxReconnects    int                  `mapstructure:"max_reconnects"`     // -1 = reconnect forever
 	PublishRetries   int                  `mapstructure:"publish_retries"`    // Extra publish attempts after the first
 	Enabled          bool                 `mapstructure:"enabled"`            // Enable NATS module
+}
+
+// NATSTLSConfig holds optional TLS files for the NATS connection. Empty
+// fields keep the default (system CA pool, no client certificate).
+type NATSTLSConfig struct {
+	CAFile   string `mapstructure:"ca_file"`   // PEM CA bundle used to verify the server
+	CertFile string `mapstructure:"cert_file"` // PEM client certificate (mTLS); requires key_file
+	KeyFile  string `mapstructure:"key_file"`  // PEM client private key (mTLS); requires cert_file
 }
 
 // NATSStreamConfig describes a JetStream stream.

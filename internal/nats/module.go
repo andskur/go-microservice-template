@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -16,6 +17,9 @@ import (
 	"microservice-template/config"
 	"microservice-template/pkg/logger"
 )
+
+// defaultPingTimeout bounds Ping when neither ctx nor connect_timeout sets one.
+const defaultPingTimeout = 5 * time.Second
 
 // Module implements module.Module for NATS JetStream.
 type Module struct {
@@ -60,7 +64,7 @@ func (m *Module) Init(ctx context.Context) error {
 		return nil
 	}
 
-	logger.Log().Infof("initializing %s module (url %s)", m.Name(), m.config.URL)
+	logger.Log().Infof("initializing %s module (url %s)", m.Name(), redactURLs(m.config.URL))
 
 	s, err := parseSettings(m.config)
 	if err != nil {
@@ -102,7 +106,8 @@ func (m *Module) connectOptions(closed chan struct{}) []natsgo.Option {
 			}
 		}),
 		natsgo.ReconnectHandler(func(nc *natsgo.Conn) {
-			logger.Log().Infof("nats reconnected to %s", nc.ConnectedUrlRedacted())
+			// ConnectedUrlRedacted keeps the username, which may be a token.
+			logger.Log().Infof("nats reconnected to %s", redactURL(nc.ConnectedUrl()))
 		}),
 		natsgo.ClosedHandler(func(_ *natsgo.Conn) { close(closed) }),
 	}
@@ -120,6 +125,12 @@ func (m *Module) connectOptions(closed chan struct{}) []natsgo.Option {
 	}
 	if cfg.CredsFile != "" {
 		opts = append(opts, natsgo.UserCredentials(cfg.CredsFile))
+	}
+	if cfg.TLS.CAFile != "" {
+		opts = append(opts, natsgo.RootCAs(cfg.TLS.CAFile))
+	}
+	if cfg.TLS.CertFile != "" {
+		opts = append(opts, natsgo.ClientCert(cfg.TLS.CertFile, cfg.TLS.KeyFile))
 	}
 	return opts
 }
@@ -298,17 +309,40 @@ func (m *Module) waitInflight(ctx context.Context) error {
 	}
 }
 
-// HealthCheck reports an error unless the connection is CONNECTED, so it also
-// fails while the client reconnects, drains or is closed. It says whether this
-// pod can publish and consume right now: use it for readiness, not liveness.
-// The client reconnects on its own, so a NATS blip should take pods out of
-// rotation, not restart them.
+// HealthCheck reports the module's own state: it fails only before Init or
+// once the connection is closed (after Stop, or when max_reconnects is used
+// up). A temporary disconnect does not fail it: the client reconnects on its
+// own and buffers publishes meanwhile, and a NATS blip must not take every pod
+// out of rotation. Disconnects and reconnects are logged; use Ping or
+// Conn().Status() to check reachability of the server.
 func (m *Module) HealthCheck(_ context.Context) error {
 	if m.nc == nil {
 		return errors.New("nats not initialized")
 	}
-	if status := m.nc.Status(); status != natsgo.CONNECTED {
-		return fmt.Errorf("nats connection status: %s", status)
+	if m.nc.IsClosed() {
+		return errors.New("nats connection closed")
+	}
+	return nil
+}
+
+// Ping round-trips to the server (bounded by ctx) to check that NATS is
+// reachable right now. Without a ctx deadline it uses nats.connect_timeout
+// (or 5s). It is not part of HealthCheck.
+func (m *Module) Ping(ctx context.Context) error {
+	if m.nc == nil {
+		return errors.New("nats not initialized")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		timeout := m.settings.connectTimeout
+		if timeout <= 0 {
+			timeout = defaultPingTimeout
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	if err := m.nc.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("ping nats: %w", err)
 	}
 	return nil
 }

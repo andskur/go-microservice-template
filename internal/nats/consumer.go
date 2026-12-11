@@ -124,12 +124,14 @@ func (m *Module) messageHandler(sub subscription, cfg jetstream.ConsumerConfig) 
 }
 
 // safeHandle runs the handler, converting panics into permanent errors. The
-// panic value and stack are logged so poison messages can be debugged.
+// stack and the panic value's type are logged so poison messages can be
+// debugged; the panic value itself is not logged, traced or sent as the Term
+// reason, because it may carry payload data.
 func (m *Module) safeHandle(ctx context.Context, handler Handler, msg jetstream.Msg) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			logger.Log().Errorf("nats: handler panic on %s: %v\n%s", msg.Subject(), r, debug.Stack())
-			err = Permanent(fmt.Errorf("handler panic: %v", r))
+			logger.Log().Errorf("nats: handler panic (%T) on %s\n%s", r, msg.Subject(), debug.Stack())
+			err = Permanent(errors.New("handler panic"))
 		}
 	}()
 	return handler(ctx, msg)

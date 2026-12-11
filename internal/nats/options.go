@@ -45,7 +45,71 @@ func parseSettings(cfg *config.NATSConfig) (settings, error) {
 	if cfg.PublishRetries < 0 {
 		return settings{}, fmt.Errorf("nats.publish_retries must be >= 0, got %d", cfg.PublishRetries)
 	}
+	if err := validateAuth(cfg); err != nil {
+		return settings{}, err
+	}
+	if err := validateTLS(cfg.TLS); err != nil {
+		return settings{}, err
+	}
 	return s, nil
+}
+
+// validateAuth allows at most one auth method: user/password, token or creds_file.
+func validateAuth(cfg *config.NATSConfig) error {
+	var methods []string
+	if cfg.User != "" || cfg.Password != "" {
+		if cfg.User == "" || cfg.Password == "" {
+			return errors.New("nats.user and nats.password must be set together")
+		}
+		methods = append(methods, "user/password")
+	}
+	if cfg.Token != "" {
+		methods = append(methods, "token")
+	}
+	if cfg.CredsFile != "" {
+		methods = append(methods, "creds_file")
+	}
+	if len(methods) > 1 {
+		return fmt.Errorf("nats: set only one auth method, got %s", strings.Join(methods, ", "))
+	}
+	return nil
+}
+
+// validateTLS requires the client certificate and key to be set together.
+func validateTLS(cfg config.NATSTLSConfig) error {
+	if (cfg.CertFile == "") != (cfg.KeyFile == "") {
+		return errors.New("nats.tls.cert_file and nats.tls.key_file must be set together")
+	}
+	return nil
+}
+
+// redactedUserinfo replaces credentials embedded in a server URL.
+const redactedUserinfo = "redacted"
+
+// redactURLs strips userinfo (user, password or token) from each entry of a
+// comma-separated server URL list, so it is safe to log.
+func redactURLs(urls string) string {
+	parts := strings.Split(urls, ",")
+	for i, p := range parts {
+		parts[i] = redactURL(strings.TrimSpace(p))
+	}
+	return strings.Join(parts, ",")
+}
+
+// redactURL replaces the userinfo of one server URL ("nats://user:pass@host",
+// "nats://token@host", "user:pass@host") with a placeholder. It works on the
+// raw string rather than url.Parse: url.Redacted keeps the username (a token
+// in "nats://token@host"), and unencoded passwords containing "/" or "#" do
+// not parse as userinfo at all.
+func redactURL(raw string) string {
+	scheme, rest := "", raw
+	if i := strings.Index(raw, "://"); i >= 0 {
+		scheme, rest = raw[:i+3], raw[i+3:]
+	}
+	if at := strings.LastIndex(rest, "@"); at >= 0 {
+		return scheme + redactedUserinfo + rest[at:]
+	}
+	return raw
 }
 
 // parseDuration parses a duration; an empty string means zero.
