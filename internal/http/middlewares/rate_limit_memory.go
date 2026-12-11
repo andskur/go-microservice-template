@@ -14,7 +14,8 @@ type limiterEntry struct {
 }
 
 // memoryLimiter keeps one token bucket per key in process memory.
-// Limiters idle for longer than idleTTL are evicted.
+// Limiters idle for longer than idleTTL are evicted once their bucket is full
+// again, so eviction never resets a limit (e.g. a route with period 1h).
 type memoryLimiter struct {
 	now       func() time.Time
 	clients   map[string]*limiterEntry
@@ -60,14 +61,17 @@ func (ml *memoryLimiter) allow(_ context.Context, key string, l limit) (result, 
 	return result{allowed: true, remaining: int(e.limiter.TokensAt(now))}, nil
 }
 
-// sweepLocked evicts idle limiters at most once per idleTTL/2.
+// sweepLocked evicts idle limiters at most once per idleTTL/2. A limiter is
+// evicted only when its bucket has refilled to the burst: a full bucket is the
+// same as a new one, so a client cannot get a fresh bucket by waiting idle_ttl
+// when the refill takes longer (period > idle_ttl).
 func (ml *memoryLimiter) sweepLocked(now time.Time) {
 	if now.Sub(ml.lastSweep) < ml.idleTTL/2 {
 		return
 	}
 	ml.lastSweep = now
 	for key, e := range ml.clients {
-		if now.Sub(e.lastSeen) > ml.idleTTL {
+		if now.Sub(e.lastSeen) > ml.idleTTL && e.limiter.TokensAt(now) >= float64(e.limiter.Burst()) {
 			delete(ml.clients, key)
 		}
 	}
