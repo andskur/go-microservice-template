@@ -1453,6 +1453,24 @@ default:
 9. **Health**: a client is unhealthy only when not initialized or shut down, not while the peer is unreachable (one peer down must not take this service out of rotation)
 10. **Testing**: Mock interfaces at each layer; lifecycle and lookup tests can dial a local `grpc.NewServer()` on `127.0.0.1:0`
 
+## NATS JetStream Module Pattern
+
+`internal/nats` is an infrastructure module with background workers:
+
+- Registered in `registerNATS` (before the service) and exposed via `app.NATS()` (nil when disabled); inject it
+  (or the `nats.Publisher` interface) into services/transports through constructors.
+- `Init` connects and creates/updates streams and consumers idempotently; `Start` runs one `Consume` loop per
+  worker for handlers registered with `RegisterHandler` (must happen before `Start`).
+- `EnsureStream` / `EnsureConsumer` expose the same idempotent setup for streams and consumers built from a
+  service's own config (call them after `Init`, consumers before `Start`).
+- `HealthCheck` reflects the module's own state (not initialized / connection closed), not a temporary
+  reconnect; `Ping(ctx)` checks server reachability separately.
+- `Stop` stops consuming, waits for in-flight handlers with a `sync.WaitGroup` bounded by the stop context,
+  cancels the handler context if it expires, then drains the connection.
+- Tests use an embedded `nats-server` with JetStream (`StoreDir: t.TempDir()`, random port).
+
+See [NATS_GUIDE.md](./NATS_GUIDE.md).
+
 ## Troubleshooting
 
 ### Module not starting

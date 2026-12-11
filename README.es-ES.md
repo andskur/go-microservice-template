@@ -87,6 +87,7 @@ La plantilla incluye marcadores de posición de configuración para módulos com
 | Servidor gRPC | Servidor API gRPC | `grpc` | ✅ Implementado (habilitado cuando `grpc.enabled` es true) |
 | Clientes gRPC | Clientes con nombre para llamar a servicios pares, un módulo por cliente | `grpc_clients.<nombre>` | ✅ Implementado (ninguno por defecto; un cliente se activa al definir su dirección) |
 | WebSocket | Servidor WebSocket con pub/sub y gestión de salas | `websocket` | ✅ Implementado (habilitado cuando `websocket.enabled` es true) |
+| NATS JetStream | Trabajos y eventos: streams, publicador con reintentos, workers con consumidores pull durables | `nats` | ✅ Implementado (habilitado cuando `nats.enabled` es true) |
 | Puerto de salud | Sondas liveness/readiness en texto plano para Kubernetes | `health` | ✅ Implementado (habilitado cuando `health.enabled` es true) |
 
 ### Habilitar módulos
@@ -367,6 +368,20 @@ curl http://localhost:8082/health
 ```
 
 Para una guía detallada de desarrollo WebSocket, consulta [docs/WEBSOCKET_GUIDE.md](./docs/WEBSOCKET_GUIDE.md).
+
+### Configuración de NATS JetStream
+
+Módulo opcional para trabajos en segundo plano y eventos (`internal/nats`, deshabilitado por defecto; `NATS_ENABLED=true`,
+`NATS_URL=nats://localhost:4222`). Servidor local: `docker compose up -d nats`. En `Init` crea o actualiza los streams y
+consumidores durables definidos en el archivo de configuración (`nats.streams`, `nats.consumers`). `Publish` espera el ack
+del stream, reintenta con backoff y usa `Nats-Msg-Id` para deduplicar. `RegisterHandler` ejecuta workers: `nil` → Ack,
+error → Nak con retraso, `nats.Permanent(err)` o `max_deliver` alcanzado → Term. El contexto de trazas viaja en las
+cabeceras. Publicar después del commit puede perder el evento si el proceso muere entre ambos; usa un outbox
+transaccional si importa. Los mensajes llevan solo ids; el worker carga el resto de la base de datos. `EnsureStream` y
+`EnsureConsumer` crean streams y consumidores desde claves de configuración propias del servicio. El health check
+refleja solo el estado propio del módulo (falla antes de `Init` o con la conexión cerrada, no durante una reconexión);
+`Ping(ctx)` comprueba si el servidor responde. Usa un solo método de autenticación (preferible `creds_file`); TLS con
+`NATS_TLS_CA_FILE`, `NATS_TLS_CERT_FILE` y `NATS_TLS_KEY_FILE`. Las URLs se registran sin credenciales. Detalles y todas las claves en [docs/NATS_GUIDE.md](./docs/NATS_GUIDE.md).
 
 ### Puerto de salud (sondas de Kubernetes)
 

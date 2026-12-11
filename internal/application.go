@@ -14,6 +14,7 @@ import (
 	healthmod "microservice-template/internal/health"
 	httpmod "microservice-template/internal/http"
 	"microservice-template/internal/module"
+	natsmod "microservice-template/internal/nats"
 	"microservice-template/internal/repository"
 	"microservice-template/internal/service"
 	wsmod "microservice-template/internal/websocket"
@@ -31,6 +32,9 @@ type App struct {
 	// Services (exposed to transports like HTTP/gRPC)
 	// Will be nil if dependent modules (e.g., repository) are not enabled.
 	svc service.IService
+
+	// nats is the NATS JetStream module; nil when nats.enabled=false.
+	nats *natsmod.Module
 
 	// Named gRPC clients to peer services (empty when none is configured).
 	grpcClients *grpcclientmod.Clients
@@ -88,6 +92,11 @@ func (app *App) registerModules() error {
 	// 2. Infrastructure: named gRPC clients for peer services (optional),
 	// one module (connection + health check) per client.
 	if err := app.registerGRPCClients(); err != nil {
+		return err
+	}
+
+	// Infrastructure: NATS JetStream (optional)
+	if err := app.registerNATS(context.Background()); err != nil {
 		return err
 	}
 
@@ -175,6 +184,23 @@ func (app *App) registerModules() error {
 	}
 
 	logger.Log().Infof("registered and initialized %d modules", app.modules.Count())
+	return nil
+}
+
+// registerNATS registers and initializes the NATS JetStream module when enabled.
+// Pass app.nats to services/transports that publish, and register worker
+// handlers (app.nats.RegisterHandler) before Serve starts the modules.
+func (app *App) registerNATS(ctx context.Context) error {
+	if app.config.NATS == nil || !app.config.NATS.Enabled {
+		return nil
+	}
+	logger.Log().Info("nats enabled, registering nats module")
+
+	app.nats = natsmod.NewModule(app.config.NATS)
+	app.modules.Register(app.nats)
+	if err := app.nats.Init(ctx); err != nil {
+		return fmt.Errorf("init nats module: %w", err)
+	}
 	return nil
 }
 
@@ -291,6 +317,11 @@ func (app *App) GRPCClients() *grpcclientmod.Clients {
 // Service is always registered; methods may fail if dependencies are unavailable.
 func (app *App) Service() service.IService {
 	return app.svc
+}
+
+// NATS returns the NATS JetStream module, or nil when it is disabled.
+func (app *App) NATS() *natsmod.Module {
+	return app.nats
 }
 
 // CreateAddr creates an address string from host and port.

@@ -19,6 +19,21 @@ services:
       - ./db/migrations:/migrations
     command: ["-path=/migrations", "-database", "postgres://dev:dev@postgres:5432/microservice_template_dev?sslmode=disable", "up"]
 
+  nats:
+    image: nats:2.15.3-alpine
+    restart: unless-stopped
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports:
+      - "4222:4222"   # client
+      - "8222:8222"   # monitoring
+    volumes:
+      - ./data/nats:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8222/healthz?js-enabled-only=true"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   app:
     build: .
     restart: unless-stopped
@@ -44,3 +59,6 @@ services:
       GRPC_ENABLED: "true"
       GRPC_HOST: "0.0.0.0"
       GRPC_PORT: 9090
+      # NATS JetStream (optional; add `nats` to depends_on when enabling)
+      # NATS_ENABLED: "true"
+      # NATS_URL: nats://nats:4222

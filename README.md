@@ -57,6 +57,7 @@ go-microservice-template/
 │   ├── health/                 # Plaintext health port (Kubernetes probes)
 │   ├── http/                   # HTTP module (handlers, middleware, auth)
 │   ├── module/                 # Module interface/manager
+│   ├── nats/                   # NATS JetStream module (optional)
 │   ├── repository/             # Repository module (optional)
 │   ├── service/                # Business logic module
 │   └── models/                 # Domain models/enums
@@ -89,6 +90,7 @@ The template includes configuration placeholders for common modules:
 | gRPC Server | gRPC API server | `grpc` | ✅ Implemented (enabled when `grpc.enabled` is true) |
 | gRPC Clients | Named clients for calling peer services, one module per client | `grpc_clients.<name>` | ✅ Implemented (none by default; a client is on once its address is set) |
 | WebSocket | WebSocket server with pub/sub and rooms | `websocket` | ✅ Implemented (enabled when `websocket.enabled` is true) |
+| NATS JetStream | Jobs and events: streams, retrying publisher, durable pull-consumer workers | `nats` | ✅ Implemented (enabled when `nats.enabled` is true) |
 | Health port | Plaintext liveness/readiness probes for Kubernetes | `health` | ✅ Implemented (enabled when `health.enabled` is true) |
 
 ### Enabling Modules
@@ -405,6 +407,39 @@ curl http://localhost:8082/health
 ```
 
 For detailed WebSocket development guide, see [docs/WEBSOCKET_GUIDE.md](./docs/WEBSOCKET_GUIDE.md).
+
+### NATS JetStream Setup
+
+Optional module for background jobs and events (`internal/nats`, off by default). Start a local server with
+`docker compose up -d nats` (JetStream enabled, monitoring on `:8222`).
+
+On `Init` it connects and creates or updates the streams and durable pull consumers listed in config. It provides
+`Publish(ctx, subject, data, opts...)` (stream ack, retries with backoff, `Nats-Msg-Id` dedup) and
+`RegisterHandler(stream, durable, handler)` for workers: `nil` → Ack, error → Nak with delay (consumer `backoff` or
+`nak_delay`), `nats.Permanent(err)`/panic or `max_deliver` reached → Term. Trace context travels in message headers
+via the global OTel propagator. `Stop` stops consuming and waits for in-flight handlers. Health reflects the module's
+own state (fails before Init or once the connection is closed, not during a temporary reconnect); `Ping(ctx)` checks
+server reachability. Set at most one auth method; prefer `creds_file`. URLs are logged with userinfo redacted.
+`EnsureStream`/`EnsureConsumer` create streams and
+consumers from a service's own config keys (e.g. env-prefixed names). Messages should carry ids only; the worker loads
+the rest from the database.
+
+| Key | Env | Default |
+|-----|-----|---------|
+| `nats.enabled` | `NATS_ENABLED` | `false` |
+| `nats.url` (comma-separated) | `NATS_URL` | `nats://localhost:4222` |
+| `nats.name` | `NATS_NAME` | `microservice-template` |
+| `nats.user` / `nats.password` / `nats.token` / `nats.creds_file` (one method) | `NATS_USER` / `NATS_PASSWORD` / `NATS_TOKEN` / `NATS_CREDS_FILE` | empty |
+| `nats.tls.ca_file` / `nats.tls.cert_file` / `nats.tls.key_file` | `NATS_TLS_CA_FILE` / `NATS_TLS_CERT_FILE` / `NATS_TLS_KEY_FILE` | empty (system CAs, no client cert) |
+| `nats.connect_timeout` / `nats.reconnect_wait` | `NATS_CONNECT_TIMEOUT` / `NATS_RECONNECT_WAIT` | `5s` / `2s` |
+| `nats.max_reconnects` | `NATS_MAX_RECONNECTS` | `-1` (forever) |
+| `nats.publish_timeout` / `nats.publish_retries` / `nats.publish_retry_wait` | `NATS_PUBLISH_TIMEOUT` / `NATS_PUBLISH_RETRIES` / `NATS_PUBLISH_RETRY_WAIT` | `5s` / `3` / `200ms` |
+| `nats.nak_delay` | `NATS_NAK_DELAY` | `5s` |
+| `nats.streams[]`: `name`, `subjects`, `retention`, `max_age`, `storage`, `replicas`, `duplicates` | config file only | none |
+| `nats.consumers[]`: `stream`, `durable`, `filter_subject`, `ack_wait`, `max_deliver`, `backoff`, `max_ack_pending`, `workers` | config file only | none |
+
+Publishing after a DB commit is lost if the process dies between commit and publish; use a transactional outbox when
+that matters. See [docs/NATS_GUIDE.md](./docs/NATS_GUIDE.md) for config examples, wiring and handler usage.
 
 ### Health Port (Kubernetes probes)
 
