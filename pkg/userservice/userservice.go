@@ -54,13 +54,16 @@ func NewFromConn(conn grpc.ClientConnInterface, timeout time.Duration) IUserServ
 }
 
 // New creates a new user service client that dials and owns its connection.
-func New(address string, timeout time.Duration, kacp keepalive.ClientParameters) (IUserServiceClient, error) {
+// Extra dial options (e.g. a stats handler for tracing) are appended to the defaults.
+func New(
+	address string, timeout time.Duration, kacp keepalive.ClientParameters, opts ...grpc.DialOption,
+) (IUserServiceClient, error) {
 	c := &Client{
 		addr:    address,
 		timeout: timeout,
 	}
 
-	if err := c.initConn(kacp); err != nil {
+	if err := c.initConn(kacp, opts...); err != nil {
 		return nil, fmt.Errorf("init connection: %w", err)
 	}
 
@@ -69,12 +72,12 @@ func New(address string, timeout time.Duration, kacp keepalive.ClientParameters)
 }
 
 // initConn initializes the gRPC connection.
-func (c *Client) initConn(kacp keepalive.ClientParameters) error {
-	conn, err := grpc.NewClient(
-		c.addr,
+func (c *Client) initConn(kacp keepalive.ClientParameters, extra ...grpc.DialOption) error {
+	opts := append([]grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()), // TODO: Add TLS support via config
 		grpc.WithKeepaliveParams(kacp),
-	)
+	}, extra...)
+	conn, err := grpc.NewClient(c.addr, opts...)
 	if err != nil {
 		return fmt.Errorf("dial %s: %w", c.addr, err)
 	}

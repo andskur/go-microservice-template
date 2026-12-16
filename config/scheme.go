@@ -208,6 +208,9 @@ type Scheme struct {
 	// Log configures the shared logger (format and level).
 	Log *LogConfig `mapstructure:"log"`
 
+	// Tracing configures OpenTelemetry tracing (optional; off by default).
+	Tracing *TracingConfig `mapstructure:"tracing"`
+
 	// Env is the application environment (e.g. prod, dev, local).
 	Env string `mapstructure:"env"`
 }
@@ -216,6 +219,17 @@ type Scheme struct {
 type LogConfig struct {
 	Format string `mapstructure:"format"` // text (default, stderr) or json (stdout, for Loki etc.)
 	Level  string `mapstructure:"level"`  // trace, debug, info (default), warn, error; fatal/panic rejected
+}
+
+// TracingConfig holds OpenTelemetry tracing settings.
+type TracingConfig struct {
+	Endpoint    string  `mapstructure:"endpoint"`     // OTLP collector host:port (e.g. "localhost:4317")
+	Protocol    string  `mapstructure:"protocol"`     // OTLP transport: grpc (default) or http
+	SampleRatio float64 `mapstructure:"sample_ratio"` // 0..1, ParentBased(TraceIDRatioBased)
+	Insecure    bool    `mapstructure:"insecure"`     // plaintext connection to the collector
+	// PublicEndpoint: HTTP server ignores incoming trace context/baggage (new root span, remote parent as link).
+	PublicEndpoint bool `mapstructure:"public_endpoint"`
+	Enabled        bool `mapstructure:"enabled"` // Enable tracing module
 }
 
 // DatabaseConfig holds database connection settings.
