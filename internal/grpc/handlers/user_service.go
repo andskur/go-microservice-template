@@ -42,13 +42,13 @@ func (h *UserServiceHandler) GetUserByEmail(ctx context.Context, req *proto.Emai
 		return nil, status.Error(codes.InvalidArgument, "email is required")
 	}
 
-	h.log.Infof("gRPC GetUserByEmail: %s", req.Email)
+	h.log.Info("gRPC GetUserByEmail")
 
 	user, err := h.service.GetUserByEmail(ctx, req.Email)
 	if err != nil {
 		// Map service errors to gRPC status codes
 		if errors.Is(err, service.ErrNotFound) {
-			return nil, status.Error(codes.NotFound, fmt.Sprintf("user with email %s not found", req.Email))
+			return nil, status.Error(codes.NotFound, "user not found")
 		}
 
 		if errors.Is(err, service.ErrInvalidInput) {

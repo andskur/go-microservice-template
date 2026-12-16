@@ -1,13 +1,16 @@
 package middlewares
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"microservice-template/config"
+	"microservice-template/pkg/logger"
 )
 
 func TestRecovery(t *testing.T) {
@@ -92,6 +95,31 @@ func TestLogger(t *testing.T) {
 
 	if w.Body.String() != "logged" {
 		t.Errorf("expected body 'logged', got '%s'", w.Body.String())
+	}
+}
+
+func TestLogger_OmitsQueryString(t *testing.T) {
+	log := logger.Log()
+	var buf bytes.Buffer
+	prevOut := log.Out
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+
+	handler := Logger()(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet,
+		"/api/v1/users?email=x%40y.z&token=secret-token", nil)
+	handler.ServeHTTP(httptest.NewRecorder(), req)
+
+	out := buf.String()
+	if !strings.Contains(out, "/api/v1/users") {
+		t.Fatalf("expected path in access log, got %q", out)
+	}
+	for _, leak := range []string{"email", "x@y.z", "x%40y.z", "secret-token", "?"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("access log leaked %q: %q", leak, out)
+		}
 	}
 }
 

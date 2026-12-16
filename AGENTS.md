@@ -75,6 +75,12 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Prefer structured messages with format verbs.
 - Do not log secrets or PII.
 - Keep startup logs concise; include version once.
+- Config: `log.format` (`text` default on stderr | `json` on stdout) and `log.level` (`info` default); applied by
+  `App.ConfigureLogger()` in root `PersistentPreRunE` right after config load; unknown values (and `fatal`/`panic`) are
+  startup errors.
+- JSON adds `service`/`version` fields. With a request `ctx`, log via `logger.FromContext(ctx)` so fields from
+  `logger.RegisterContextExtractor` (e.g. trace/span IDs) are attached. `logger.RegisterRedactedKeys(...)` masks
+  sensitive field keys. Access logs record `r.URL.Path` only; never log query strings.
 
 ## Configuration defaults
 - Add new defaults in `config/init.go` with comments.

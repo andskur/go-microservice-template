@@ -95,7 +95,7 @@ func (s *Service) CreateUser(_ context.Context, user *models.User) error {
 // GetUserByEmail retrieves a user by email address.
 // TODO: Cache lookups in s.redis when it is set (see WithRedis).
 func (s *Service) GetUserByEmail(_ context.Context, email string) (*models.User, error) {
-	logger.Log().Infof("getting user by email: %s", email)
+	logger.Log().Info("getting user by email")
 
 	if email == "" {
 		return nil, fmt.Errorf("%w: email is required", ErrInvalidInput)
@@ -111,7 +111,7 @@ func (s *Service) GetUserByEmail(_ context.Context, email string) (*models.User,
 
 	if err := s.repository.UserBy(user, repository.Email); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("%w: user with email %s", ErrNotFound, email)
+			return nil, fmt.Errorf("get user by email: %w", ErrNotFound)
 		}
 		return nil, fmt.Errorf("get user by email: %w", err)
 	}

@@ -4,13 +4,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
 	"microservice-template/config"
 	"microservice-template/internal"
+	"microservice-template/pkg/logger"
 )
 
 func resetViper(t *testing.T) {
@@ -256,5 +259,52 @@ func TestInitializeConfig_RejectsUnknownTLSEnv(t *testing.T) {
 				t.Fatalf("expected an error for %s", kv[0])
 			}
 		})
+	}
+}
+
+// executeWithEnv runs the root command (via a no-op subcommand, so
+// PersistentPreRunE fires) with the given env vars and returns its error.
+func executeWithEnv(t *testing.T, env map[string]string) error {
+	t.Helper()
+	resetViper(t)
+	viper.SetDefault("log.format", "text")
+	viper.SetDefault("log.level", "info")
+	t.Cleanup(func() {
+		resetViper(t)
+		if err := logger.Configure(logger.Options{}); err != nil {
+			t.Errorf("reset logger: %v", err)
+		}
+	})
+	t.Chdir(t.TempDir()) // no stray config file
+	t.Setenv(configFileEnv, "")
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+
+	app, err := internal.NewApplication()
+	if err != nil {
+		t.Fatalf("failed to create app: %v", err)
+	}
+	cmd := Cmd(app)
+	cmd.SilenceErrors = true
+	cmd.AddCommand(&cobra.Command{Use: "noop", RunE: func(*cobra.Command, []string) error { return nil }})
+	cmd.SetArgs([]string{"noop"})
+	_, err = cmd.ExecuteC()
+	return err
+}
+
+func TestCmd_InvalidLogLevelFails(t *testing.T) {
+	err := executeWithEnv(t, map[string]string{"LOG_LEVEL": "loud"})
+	if err == nil || !strings.Contains(err.Error(), "configure logger") {
+		t.Fatalf("expected 'configure logger' error, got %v", err)
+	}
+}
+
+func TestCmd_LogFormatJSON(t *testing.T) {
+	if err := executeWithEnv(t, map[string]string{"LOG_FORMAT": "json"}); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if _, ok := logger.Log().Formatter.(*logrus.JSONFormatter); !ok {
+		t.Fatalf("expected JSON formatter, got %T", logger.Log().Formatter)
 	}
 }

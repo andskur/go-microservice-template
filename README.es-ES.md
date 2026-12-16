@@ -664,6 +664,8 @@ Esta es una plantilla básica y genérica de microservicios en Go diseñada para
   log.Infof("starting service", "env=%s", cfg.Env)
   log.Errorf("failed to start: %v", err)
   ```
+- Configuración: `log.format` (`LOG_FORMAT`, por defecto `text` en stderr; `json` escribe un objeto por línea en stdout para Loki) y `log.level` (`LOG_LEVEL`, por defecto `info`; un valor desconocido detiene el arranque con un error claro; `fatal` y `panic` se rechazan porque descartarían todos los logs de error). Las líneas JSON incluyen `service` y `version`, sin datos personales; el access log HTTP registra solo la ruta, nunca el query string. `logger.RegisterRedactedKeys(...)` enmascara como `[REDACTED]` los valores de esas claves de campo (no revisa el texto del mensaje).
+- `logger.FromContext(ctx)` devuelve una entrada ligada al contexto; los campos de los extractores registrados con `logger.RegisterContextExtractor` (p. ej. `trace_id`/`span_id`) se añaden automáticamente.
 
 ## Extender la plantilla
 > **Nota:** Para renombrar un proyecto existente, consulta la sección [Renombrar el proyecto](#renaming-the-project) en Inicio rápido.
