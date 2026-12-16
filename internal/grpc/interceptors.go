@@ -30,7 +30,9 @@ func loggingInterceptor() grpc.UnaryServerInterceptor {
 		resp, err := handler(ctx, req)
 
 		if err != nil {
-			logger.FromContext(ctx).WithField("method", method).Errorf("grpc error: %v", err)
+			logger.FromContext(ctx).WithField("method", method).
+				WithField("code", status.Code(err).String()).
+				Error("grpc error")
 		}
 
 		return resp, err

@@ -59,7 +59,7 @@ func (h *GetUserByEmail) Handle(params users.GetUserByEmailParams, _ *models.Use
 
 	user, err := h.grpcClient.GetUserByEmail(ctx, email)
 	if err != nil {
-		logger.Log().Errorf("get user by email from external service %s: %s", email, err.Error())
+		logger.FromContext(ctx).Errorf("get user by email from external service: %v", err)
 
 		// Map errors to HTTP status codes
 		errStr := err.Error()
