@@ -148,7 +148,7 @@ WEBSOCKET_LIMITS_MAX_CONNECTIONS_PER_ROOM=1000
 | `enabled` | bool | false | Enable WebSocket module |
 | `host` | string | "0.0.0.0" | Server host interface |
 | `port` | int | 8082 | Server port |
-| `timeout` | string | "30s" | Connection timeout |
+| `timeout` | string | "30s" | Reserved; not currently used by the WebSocket server |
 | `read_buffer_size` | int | 1024 | Read buffer size in bytes |
 | `write_buffer_size` | int | 1024 | Write buffer size in bytes |
 | `max_message_size` | int64 | 512000 | Maximum message size (500KB) |
@@ -218,6 +218,8 @@ Note: Client must be subscribed to the room to publish.
   "timestamp": 1234567890123
 }
 ```
+
+Like every server message, `connected` carries `timestamp` in Unix milliseconds.
 
 #### Subscribed
 ```json
@@ -416,9 +418,11 @@ The WebSocket module has access to the service layer, allowing handlers to perfo
 ```go
 // internal/websocket/handlers.go
 
-func (h *MessageHandlers) HandleCustomMessage(ctx context.Context, client *Client, data json.RawMessage) error {
+// Custom handlers have the CustomHandler signature; use h.Service() / h.Hub()
+// when the handler is a method on MessageHandlers.
+func (h *MessageHandlers) handleGetUser(ctx context.Context, client *Client, data json.RawMessage) error {
     // Access service layer
-    user, err := h.service.GetUserByEmail(ctx, "test@example.com")
+    user, err := h.Service().GetUserByEmail(ctx, "test@example.com")
     if err != nil {
         return err
     }
@@ -431,10 +435,12 @@ func (h *MessageHandlers) HandleCustomMessage(ctx context.Context, client *Clien
 
 ### Broadcasting from Service Layer
 
-You can broadcast messages from anywhere in your application by accessing the WebSocket module:
+You can broadcast messages from anywhere in your application through the WebSocket module's
+`Broadcast` / `RoomBroadcast` methods. `App` does not keep a reference to the module by default, so store
+the `*wsmod.Module` created in `registerModules()` (e.g. in a `wsModule` field) first:
 
 ```go
-// In your application code
+// In your application code (assumes you added a wsModule field to App)
 func (app *App) NotifyAllClients(event string, data interface{}) {
     if app.wsModule != nil {
         msg := websocket.NewOutgoingMessage("notification", map[string]interface{}{
@@ -491,7 +497,9 @@ func handleGetUser(ctx context.Context, client *Client, data json.RawMessage) er
 
 ### Extending HandleMessage
 
-You can modify `HandleMessage` in `handlers.go` to support additional message types:
+`HandleMessage` does not dispatch to handlers registered with `RegisterCustomHandler` on its own: unknown
+types get an `unknown message type` error. Route them through `HandleCustomMessage` in the `default` branch,
+or add explicit cases to `HandleMessage` in `handlers.go`:
 
 ```go
 func (h *MessageHandlers) HandleMessage(client *Client, msg *IncomingMessage) {
@@ -514,7 +522,14 @@ func (h *MessageHandlers) HandleMessage(client *Client, msg *IncomingMessage) {
         h.handleCreateOrder(client, msg)
     
     default:
-        client.SendMessage(NewErrorMessage(ErrMsgUnknownType))
+        // Dispatch to handlers registered via RegisterCustomHandler
+        err := h.HandleCustomMessage(context.Background(), client, msg.Type, msg.Data)
+        switch {
+        case errors.Is(err, ErrUnknownMessageType):
+            client.SendMessage(NewErrorMessage(ErrMsgUnknownType))
+        case err != nil:
+            client.SendMessage(NewErrorMessage(err.Error()))
+        }
     }
 }
 ```
@@ -613,7 +628,7 @@ When running multiple instances behind a load balancer:
 
 ### Monitoring
 
-Key metrics to track:
+No metrics are exported by the module; suggested metrics to add:
 - `websocket_clients_total` - Total connected clients
 - `websocket_rooms_total` - Number of active rooms
 - `websocket_messages_per_second` - Message throughput

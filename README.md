@@ -33,13 +33,13 @@ A minimal Go microservice template with Cobra/Viper CLI wiring, ldflags-driven v
 
 ## Features
 - Simple, small footprint using standard libs plus Cobra/Viper/logrus.
-- **Module system** for optional components (repository, service, HTTP, gRPC, queue, etc.).
+- **Module system** for optional components (repository, service, HTTP, gRPC server, named gRPC clients, WebSocket, NATS JetStream, health port).
 - **HTTP REST API** with Swagger/OpenAPI spec-first approach using go-swagger.
 - **gRPC API** with protocol buffer code generation and health checks.
 - Version metadata injected via ldflags (`pkg/version`).
 - Structured logging via `pkg/logger` singleton.
-- Makefile targets for build/run/lint/test/tidy/update/generate-api.
-- CI pipeline: lint/test/build on PRs and `main`; release pipeline auto-tags `vX.Y.Z` on `main`, publishes a GitHub release and, when a registry is configured, pushes the image under the same tag.
+- Makefile targets for build/run/lint/test/tidy/update/generate.
+- CI pipeline: generate/lint/test/build/vulncheck on PRs and `main`; release pipeline auto-tags `vX.Y.Z` on `main`, publishes a GitHub release and, when a registry is configured, pushes the image under the same tag.
 - Tests included for CLI wiring, config defaults, versioning, logger singleton, helpers, HTTP and gRPC modules.
 - Rename-friendly: single placeholder name with automated `make rename` target.
 
@@ -50,10 +50,11 @@ go-microservice-template/
 ├── cmd/                        # CLI entry + commands
 ├── config/                     # Viper defaults and scheme
 ├── db/migrations/              # Database migration files (golang-migrate)
-├── docs/                       # Additional guides (HTTP_SWAGGER_GUIDE, GRPC_GUIDE)
+├── docs/                       # Guides (HTTP_SWAGGER, GRPC, WEBSOCKET, NATS, MODULE_DEVELOPMENT, TEMPLATE_SYNC)
 ├── internal/
 │   ├── application.go          # App wiring + module registration
-│   ├── grpc/                   # gRPC module (server, interceptors)
+│   ├── grpc/                   # gRPC module (server, interceptors, handlers)
+│   ├── grpcclient/             # Named gRPC client modules (one per peer; example users client)
 │   ├── health/                 # Plaintext health port (Kubernetes probes)
 │   ├── http/                   # HTTP module (handlers, middleware, auth)
 │   ├── module/                 # Module interface/manager
@@ -61,14 +62,15 @@ go-microservice-template/
 │   ├── nats/                   # NATS JetStream module (optional)
 │   ├── repository/             # Repository module (optional)
 │   ├── service/                # Business logic module
+│   ├── websocket/              # WebSocket module (hub, rooms, clients)
 │   └── models/                 # Domain models/enums
-├── pkg/                        # Reusable packages (logger, version)
+├── pkg/                        # Reusable packages (logger, version, userservice gRPC client)
 ├── protocols/                  # (optional) shared protocols added via `make proto-setup` (git subtree)
 ├── scripts/                    # Automation scripts (rename, swagger sync, template sync)
 ├── buf.gen.yaml                # Codegen for ./protocols (go_package prefix override)
 ├── .github/workflows/          # CI/CD pipelines
 ├── Dockerfile                  # Multi-stage container build
-├── docker-compose.yml          # Local stack (Postgres/app)
+├── docker-compose.yml          # Local stack (Postgres, migrations, Redis, NATS, app)
 ├── Makefile                    # Build/run/lint/test/proto/swagger targets
 ├── README.md, AGENTS.md        # Docs and guidelines
 └── go.mod, go.sum              # Dependencies
@@ -244,7 +246,7 @@ curl http://localhost:8080/health
 
 # Get user by email (requires auth in production, mock mode for dev)
 curl -H "Authorization: Bearer test-token" \
-  "http://localhost:8080/users?email=test@example.com"
+  "http://localhost:8080/api/v1/users?email=test@example.com"
 ```
 
 **Available HTTP targets:**
@@ -406,7 +408,7 @@ make run
 
 # Test the endpoint
 curl -H "Authorization: Bearer test-token" \
-  "http://localhost:8080/users?email=test@example.com"
+  "http://localhost:8080/api/v1/users?email=test@example.com"
 ```
 
 **Error handling:**
@@ -484,7 +486,7 @@ service (`service.WithRedis`) and HTTP (`http.WithRedis`) modules; it is `nil` w
 must check for `nil`.
 
 ```bash
-make compose-up            # starts postgres + redis (redis:8.8.6-alpine on localhost:6379)
+make compose-up            # local stack, incl. redis (redis:8.8.6-alpine on localhost:6379)
 export REDIS_ENABLED=true
 make run
 ```
@@ -766,7 +768,7 @@ This is a basic, generic Go microservice template designed to provide a clear st
 ## CI/CD
 - Workflows: `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
   - CI (`ci.yml`): on PRs and `main`, with Go 1.26 and actions pinned by commit SHA, runs `make generate`, a `go mod tidy` check, swagger/buf validation, `make lint`, `make test` (race), `make build` and `make vuln`; a second job builds the Docker image (not published) and smoke-tests `/health`.
-  - Release (`release.yml`): on `main`, reruns generate/lint/test/build/vuln, computes the next semver tag `vX.Y.Z` from conventional commits (rules below; first release `v1.0.0`), pushes the tag and creates a GitHub release with autogenerated notes. It can then push the Docker image and bump a GitOps deploy repo; both are optional (see below). Without extra configuration it uses only `GITHUB_TOKEN` and the release is source-only.
+  - Release (`release.yml`): on `main`, reruns generate/swagger-validate/lint/test/build/vuln, computes the next semver tag `vX.Y.Z` from conventional commits (rules below; first release `v1.0.0`), pushes the tag and creates a GitHub release with autogenerated notes. It can then push the Docker image and bump a GitOps deploy repo; both are optional (see below). Without extra configuration it uses only `GITHUB_TOKEN` and the release is source-only.
 
 ### Version bump rules
 `scripts/semver-bump.sh` reads the full messages of all commits since the last tag (`git log --format=%B`), not only the subjects. With squash merges the subject is the PR title (`SF-146: ...`), and GitHub lists the squashed commits in the body as `* feat(x): ...` lines. A conventional prefix counts at the start of any line, with or without a leading `* `:
@@ -820,7 +822,7 @@ Set these under Settings → Secrets and variables → Actions, on the repositor
 - `pkg/version` formats a multi-line version string and handles unspecified values.
 - Sample output:
   ```
-  Template-service v0.0.0
+  Microservice-Template v1.2.3
   Branch main, commit hash: abcdef123
   Origin repository: https://github.com/org/repo
   Compiled at: 2026-01-16 20:58:09 +0000 UTC
@@ -832,7 +834,7 @@ Set these under Settings → Secrets and variables → Actions, on the repositor
 - Example:
   ```go
   log := logger.Log()
-  log.Infof("starting service", "env=%s", cfg.Env)
+  log.Infof("starting service env=%s", cfg.Env)
   log.Errorf("failed to start: %v", err)
   ```
 
@@ -862,14 +864,14 @@ This will:
 ```bash
 make template-status
 make template-diff       # summary diff vs template/main
-make template-diff v1.2.0 # diff against a specific tag
+bash scripts/template-sync.sh diff v1.2.0 # diff against a specific tag
 ```
 
 ### Syncing updates
 ```bash
 make template-fetch      # fetch latest template changes
 make template-sync       # merge template/main into current branch
-make template-sync v1.2.0 # merge a specific tag
+bash scripts/template-sync.sh sync v1.2.0 # merge a specific tag
 ```
 
 After merging:

@@ -54,7 +54,7 @@ t := time.Unix(pb.CreatedAt, 0)
 
 **Go version mismatch**
 - Cause: go.mod version newer than base image.
-- Fix: Align go.mod with image (e.g., go 1.24; use golang:1.24 base).
+- Fix: Align go.mod with image (e.g., go 1.26; use golang:1.26 base).
 
 **Handlers/contract mismatch**
 - Cause: Implementing RPCs/HTTP endpoints not defined in proto/swagger (extra CRUD), or wrong method signatures.
@@ -84,9 +84,9 @@ t := time.Unix(pb.CreatedAt, 0)
 - Cause: Removing security removes `principal` from generated handler signatures.
 - Fix: Update handlers/tests to match new signatures; regenerate code.
 
-**Stale configure_api_*.go after regeneration**
-- Cause: go-swagger does not overwrite `configure_api_*` files if they exist.
-- Fix: Delete old configure_api_* file, regenerate (`make generate-api`).
+**Stale configure_*_api.go after regeneration**
+- Cause: go-swagger does not overwrite an existing `configure_*_api.go` file.
+- Fix: already handled by the template: `make generate-api` runs `swagger-clean` first (regenerates `internal/http/server` from scratch) and syncs the API type name in `internal/http/module.go`.
 
 **Legacy/template code lingering**
 - Cause: Unused modules or foreign protocols (e.g., userservice code left in other services).
@@ -128,9 +128,9 @@ t := time.Unix(pb.CreatedAt, 0)
 - Cause: Removing security removes `principal` from generated handler signatures.
 - Fix: Update handlers/tests to match new signatures; regenerate code.
 
-**Stale configure_api_*.go after regeneration**
-- Cause: go-swagger does not overwrite `configure_api_*` files if they exist.
-- Fix: Delete old configure_api_* file, regenerate (`make generate-api`).
+**Stale configure_*_api.go after regeneration**
+- Cause: go-swagger does not overwrite an existing `configure_*_api.go` file.
+- Fix: already handled by the template: `make generate-api` runs `swagger-clean` first (regenerates `internal/http/server` from scratch) and syncs the API type name in `internal/http/module.go`.
 
 **Legacy/template code lingering**
 - Cause: Unused modules or foreign protocols (e.g., userservice code left in other services).

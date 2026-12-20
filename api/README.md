@@ -1,6 +1,6 @@
 # Swagger API Specification Guide
 
-This directory contains the OpenAPI 3.0 specification for the microservice template HTTP API. The specification follows a **spec-first** approach: you define the API contract in `swagger.yaml`, then generate Go server code using go-swagger.
+This directory contains the Swagger 2.0 (OpenAPI 2.0) specification for the microservice template HTTP API (go-swagger does not support OpenAPI 3.0). The specification follows a **spec-first** approach: you define the API contract in `swagger.yaml`, then generate Go server code using go-swagger.
 
 ## Quick Start
 
@@ -17,20 +17,20 @@ make swagger-clean
 
 ## Swagger Spec Structure
 
-### OpenAPI 3.0 Sections
+### Swagger 2.0 Sections
 
 1. **info**: API metadata (title, version, description, contact)
-2. **servers**: API server URLs (development, staging, production)
-3. **security**: Global security requirements (JWT by default)
+2. **host / basePath / schemes**: server address; `basePath` is `/api/v1/`, so every path is served under `/api/v1`
+3. **securityDefinitions / security**: security schemes and global requirements (JWT by default)
 4. **paths**: API endpoints (operations, parameters, responses)
-5. **components**: Reusable definitions (schemas, security schemes)
+5. **definitions**: Reusable schemas (`User`, `Health`, `Error`)
 
 ### Current Endpoints
 
 | Method | Path       | Description           | Auth Required |
 |--------|------------|-----------------------|---------------|
-| GET    | /users     | Get user by email     | ✅ JWT        |
-| GET    | /health    | Health check          | ❌ No         |
+| GET    | /api/v1/users  | Get user by email     | ✅ JWT        |
+| GET    | /api/v1/health | Health check (also served at the unversioned alias `/health`) | ❌ No |
 
 ## Adding a New Endpoint
 
@@ -54,50 +54,44 @@ paths:
           in: path
           required: true
           description: User UUID
-          schema:
-            type: string
-            format: uuid
+          type: string
+          format: uuid
       responses:
-        '200':
+        200:
           description: User found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/User'
-        '404':
+          schema:
+            $ref: "#/definitions/User"
+        404:
           description: User not found
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Error'
+          schema:
+            $ref: "#/definitions/Error"
 ```
 
 ### Step 2: Define Request/Response Models
 
-If you need new models, add them to `components/schemas`:
+If you need new models, add them to `definitions`:
 
 ```yaml
-components:
-  schemas:
-    CreateUserRequest:
-      type: object
-      required:
-        - email
-        - name
-      properties:
-        email:
-          type: string
-          format: email
-        name:
-          type: string
-          minLength: 1
-          maxLength: 255
-        status:
-          type: string
-          enum:
-            - active
-            - deleted
-          default: active
+definitions:
+  CreateUserRequest:
+    type: object
+    required:
+      - email
+      - name
+    properties:
+      email:
+        type: string
+        format: email
+      name:
+        type: string
+        minLength: 1
+        maxLength: 255
+      status:
+        type: string
+        enum:
+          - active
+          - deleted
+        default: active
 ```
 
 ### Step 3: Regenerate Code
@@ -106,10 +100,10 @@ components:
 make generate-api
 ```
 
-This generates:
-- `internal/http/server/models/` - API model types
-- `internal/http/server/restapi/operations/` - Handler interfaces
-- `internal/http/server/restapi/` - Server configuration
+This generates (git-ignored, never edit by hand):
+- `internal/http/models/` - API model types
+- `internal/http/server/operations/` - Operation parameter/responder types and handler interfaces
+- `internal/http/server/` - Embedded spec and API wiring (the generated server runtime is not used; the module runs a plain `net/http.Server`)
 
 ### Step 4: Implement the Handler
 
@@ -120,14 +114,15 @@ Create handler in `internal/http/handlers/`:
 package handlers
 
 import (
+    "context"
     "net/http"
-    
+
     "github.com/go-openapi/runtime/middleware"
     "github.com/gofrs/uuid"
-    
+
     "microservice-template/internal/http/formatter"
-    "microservice-template/internal/http/server/models"
-    "microservice-template/internal/http/server/restapi/operations/users"
+    "microservice-template/internal/http/models"
+    "microservice-template/internal/http/server/operations/users"
     "microservice-template/internal/service"
     "microservice-template/pkg/logger"
 )
@@ -144,24 +139,25 @@ func (h *GetUserByID) Handle(params users.GetUserByIDParams, principal *models.U
     userUUID, err := uuid.FromString(params.ID.String())
     if err != nil {
         logger.Log().Errorf("parse user UUID: %s", err.Error())
-        return users.NewGetUserByIDDefault(http.StatusBadRequest).
-            WithPayload(handlers.DefaultError(http.StatusBadRequest, err, nil))
+        return users.NewGetUserByIDBadRequest().
+            WithPayload(DefaultError(http.StatusBadRequest, err, nil))
     }
-    
-    // Call service layer
-    user, err := h.service.GetUserByUUID(ctx, userUUID)
+
+    // Call service layer (GetUserByUUID is not in service.IService yet; add it first)
+    user, err := h.service.GetUserByUUID(context.Background(), userUUID)
     if err != nil {
-        // Handle errors with appropriate HTTP codes
-        return handleServiceError(err, users.NewGetUserByIDDefault)
+        // Map service errors to HTTP codes (see docs/HTTP_SWAGGER_GUIDE.md, "Error Mapping")
+        return users.NewGetUserByIDNotFound().
+            WithPayload(DefaultError(http.StatusNotFound, err, nil))
     }
-    
+
     return users.NewGetUserByIDOK().WithPayload(formatter.UserToAPI(user))
 }
 ```
 
 ### Step 5: Register Handler
 
-In `internal/http/api.go`, register the handler:
+In `internal/http/module.go` → `initAPI()`, register the handler:
 
 ```go
 api.UsersGetUserByIDHandler = handlers.NewGetUserByID(m.service)
@@ -176,9 +172,8 @@ parameters:
   - name: id
     in: path
     required: true
-    schema:
-      type: string
-      format: uuid
+    type: string
+    format: uuid
 ```
 
 ### Query Parameters
@@ -188,28 +183,26 @@ parameters:
   - name: email
     in: query
     required: true
-    schema:
-      type: string
-      format: email
+    type: string
+    format: email
   - name: limit
     in: query
     required: false
-    schema:
-      type: integer
-      minimum: 1
-      maximum: 100
-      default: 20
+    type: integer
+    minimum: 1
+    maximum: 100
+    default: 20
 ```
 
 ### Request Body
 
 ```yaml
-requestBody:
-  required: true
-  content:
-    application/json:
-      schema:
-        $ref: '#/components/schemas/CreateUserRequest'
+parameters:
+  - name: body
+    in: body
+    required: true
+    schema:
+      $ref: "#/definitions/CreateUserRequest"
 ```
 
 ### Header Parameters
@@ -219,9 +212,8 @@ parameters:
   - name: X-Request-ID
     in: header
     required: false
-    schema:
-      type: string
-      format: uuid
+    type: string
+    format: uuid
 ```
 
 ## Data Types & Formats
@@ -330,14 +322,16 @@ emails:
 
 ### JWT Bearer Token
 
+Swagger 2.0 has no `bearer` scheme; the spec uses an `apiKey` on the `Authorization` header
+(value `Bearer {token}`), checked by `CheckAuth` in `internal/http/auth/auth.go`:
+
 ```yaml
-components:
-  securitySchemes:
-    jwt:
-      type: http
-      scheme: bearer
-      bearerFormat: JWT
-      description: JWT token from auth service
+securityDefinitions:
+  jwt:
+    type: apiKey
+    name: Authorization
+    in: header
+    description: "JWT token. Format: Bearer {token}"
 
 # Apply globally
 security:
@@ -353,12 +347,11 @@ paths:
 ### API Key (Example)
 
 ```yaml
-components:
-  securitySchemes:
-    apiKey:
-      type: apiKey
-      in: header
-      name: X-API-Key
+securityDefinitions:
+  apiKey:
+    type: apiKey
+    in: header
+    name: X-API-Key
 ```
 
 ## Response Codes
@@ -398,35 +391,32 @@ components:
 parameters:
   - name: offset
     in: query
-    schema:
-      type: integer
-      minimum: 0
-      default: 0
+    type: integer
+    minimum: 0
+    default: 0
   - name: limit
     in: query
-    schema:
-      type: integer
-      minimum: 1
-      maximum: 100
-      default: 20
+    type: integer
+    minimum: 1
+    maximum: 100
+    default: 20
 
 responses:
-  '200':
-    content:
-      application/json:
-        schema:
-          type: object
-          properties:
-            items:
-              type: array
-              items:
-                $ref: '#/components/schemas/User'
-            total:
-              type: integer
-            offset:
-              type: integer
-            limit:
-              type: integer
+  200:
+    description: Page of users
+    schema:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/definitions/User"
+        total:
+          type: integer
+        offset:
+          type: integer
+        limit:
+          type: integer
 ```
 
 ### Filtering
@@ -435,14 +425,12 @@ responses:
 parameters:
   - name: status
     in: query
-    schema:
-      type: string
-      enum: [active, deleted]
+    type: string
+    enum: [active, deleted]
   - name: created_after
     in: query
-    schema:
-      type: string
-      format: date-time
+    type: string
+    format: date-time
 ```
 
 ### Sorting
@@ -451,33 +439,29 @@ parameters:
 parameters:
   - name: order_by
     in: query
-    schema:
-      type: string
-      enum: [created_at, updated_at, email]
-      default: created_at
+    type: string
+    enum: [created_at, updated_at, email]
+    default: created_at
   - name: order
     in: query
-    schema:
-      type: string
-      enum: [asc, desc]
-      default: desc
+    type: string
+    enum: [asc, desc]
+    default: desc
 ```
 
 ### File Upload
 
 ```yaml
-requestBody:
-  required: true
-  content:
-    multipart/form-data:
-      schema:
-        type: object
-        properties:
-          file:
-            type: string
-            format: binary
-          description:
-            type: string
+consumes:
+  - multipart/form-data
+parameters:
+  - name: file
+    in: formData
+    type: file
+    required: true
+  - name: description
+    in: formData
+    type: string
 ```
 
 ## Best Practices
@@ -500,7 +484,7 @@ schema:
   properties:
     email:
       type: string
-      example: "user@example.com"
+      x-example: "user@example.com"
 ```
 
 ### 3. Document All Fields
@@ -511,27 +495,25 @@ properties:
     type: string
     format: email
     description: User email address used for login and notifications
-    example: "user@example.com"
+    x-example: "user@example.com"
 ```
 
 ### 4. Use References for Reusability
 
 ```yaml
 # Define once
-components:
-  schemas:
-    User:
-      type: object
-      properties:
-        # ...
+definitions:
+  User:
+    type: object
+    properties:
+      # ...
 
 # Reuse everywhere
 responses:
-  '200':
-    content:
-      application/json:
-        schema:
-          $ref: '#/components/schemas/User'
+  200:
+    description: User found
+    schema:
+      $ref: "#/definitions/User"
 ```
 
 ### 5. Version Your API
@@ -540,8 +522,7 @@ responses:
 info:
   version: 1.0.0
 
-servers:
-  - url: https://api.example.com/v1
+basePath: /api/v1/
 ```
 
 ### 6. Use Tags for Organization
@@ -570,20 +551,20 @@ make swagger-validate
 
 ### Test with Swagger UI
 
-1. Generate code: `make generate-api`
-2. Run service: `make run`
-3. Visit: `http://localhost:8080/swagger` (if swagger UI is enabled)
+The service does not serve Swagger UI. Open `api/swagger.yaml` in [Swagger Editor](https://editor.swagger.io/)
+or any Swagger 2.0 viewer instead.
 
 ### Test with curl
 
 ```bash
-# Health check (no auth)
+# Health check (no auth; also at /api/v1/health)
 curl http://localhost:8080/health
 
-# Get user (with JWT)
+# Get user (any token works with http.mock_auth=true; without mock auth every
+# token is rejected until auth service integration is implemented)
 export TOKEN="your-jwt-token"
 curl -H "Authorization: Bearer $TOKEN" \
-  "http://localhost:8080/users?email=user@example.com"
+  "http://localhost:8080/api/v1/users?email=user@example.com"
 ```
 
 ### Test with Postman
@@ -601,7 +582,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 Error: path /users references unknown schema
 
 # Solution: Check $ref path matches exactly
-$ref: '#/components/schemas/User'
+$ref: "#/definitions/User"
 ```
 
 ### Generation Errors
@@ -621,13 +602,13 @@ operationId: getUserByID
 # Error: handler not registered
 panic: no handler for operation UsersGetUserByEmail
 
-# Solution: Register handler in api.go
-api.UsersGetUserByEmailHandler = handlers.NewGetUserByEmail(m.service)
+# Solution: Register handler in internal/http/module.go (initAPI)
+api.UsersGetUserByEmailHandler = handlers.NewGetUserByEmail(m.service, m.grpcClient)
 ```
 
 ## Further Reading
 
-- [OpenAPI 3.0 Specification](https://swagger.io/specification/)
+- [Swagger 2.0 Specification](https://swagger.io/specification/v2/)
 - [go-swagger Documentation](https://goswagger.io/)
 - [Swagger Editor](https://editor.swagger.io/) - Online editor for testing specs
 - [HTTP Status Codes](https://httpstatuses.com/) - Complete HTTP status code reference

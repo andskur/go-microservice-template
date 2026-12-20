@@ -316,6 +316,9 @@ func TestWebSocket_Integration(t *testing.T) {
 	if connMsg.Type != MsgTypeConnected {
 		t.Errorf("expected type '%s', got '%s'", MsgTypeConnected, connMsg.Type)
 	}
+	if connMsg.Timestamp <= 0 {
+		t.Errorf("expected connected message to carry a timestamp, got %d", connMsg.Timestamp)
+	}
 
 	// Check client count
 	if mod.ClientCount() != 1 {

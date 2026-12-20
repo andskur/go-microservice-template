@@ -105,13 +105,10 @@ func (h *Hub) handleRegister(client *Client) {
 	logger.Log().Infof("client %s registered, total clients: %d", client.ID(), len(h.clients))
 
 	// Send welcome message
-	client.SendMessage(&OutgoingMessage{
-		Type: MsgTypeConnected,
-		Data: &ConnectedData{
-			ClientID: client.ID(),
-			Message:  "Connected to WebSocket server",
-		},
-	})
+	client.SendMessage(NewOutgoingMessage(MsgTypeConnected, &ConnectedData{
+		ClientID: client.ID(),
+		Message:  "Connected to WebSocket server",
+	}))
 }
 
 // handleUnregister handles a client unregistration.

@@ -68,7 +68,7 @@ make proto-clean                      # Remove generated *.pb.go
 
 ## Handler Implementation Pattern
 
-Handlers for specific services should live under `internal/grpc/` and register via `registerHandlers()`. Pull generated protos from the shared protocols repo first, then add conversions and handlers for your services.
+Handlers live in `internal/grpc/handlers/` (the bundled example is `user_service.go`, `NewUserServiceHandler`) and are registered in `registerHandlers()` in `internal/grpc/module.go`. For your own services, pull generated protos from the shared protocols repo first, then add conversions and handlers.
 
 ### Example pattern
 - Validate inputs, call service methods, and convert models to proto.
@@ -76,7 +76,7 @@ Handlers for specific services should live under `internal/grpc/` and register v
 
 ## Proto Conversion Helpers
 
-Add conversion helpers for your services under `internal/grpc/` (e.g., `conversions.go` per service). These should map between internal models and generated proto types.
+Add conversion helpers for your services under `internal/grpc/handlers/` (see `internal/grpc/handlers/conversions.go`). These should map between internal models and generated proto types.
 
 ## Health Checks
 
@@ -111,7 +111,7 @@ grpcurl -plaintext localhost:9090 grpc.health.v1.Health/Check
 
 1. Pull/update protocols from the shared repo (`make proto-setup` / `make proto-update`).
 2. Generate code (Buf preferred): `make buf-generate PROTO_PACKAGE=<service>`.
-3. Add conversion helpers in `internal/grpc/` for your types.
+3. Add conversion helpers in `internal/grpc/handlers/` for your types.
 4. Implement handlers using `service.IService` (or other deps) and register them in `registerHandlers()`.
 
 ## Calling Other gRPC Services (named clients)
@@ -209,6 +209,6 @@ grpcurl -cacert ca.crt -cert tls.crt -key tls.key localhost:9090 list
 
 ## Production Notes
 - Keep health checks fast (<2s).
-- Adjust keep-alives and message sizes via config if needed.
+- Adjust message sizes via config if needed; server keep-alive parameters are set in `internal/grpc/server.go` (not configurable).
 - Enable TLS/mTLS with `grpc.tls.*` and the clients' `tls.*` keys (see [TLS and mTLS](#tls-and-mtls)); plaintext is the default.
 - For metrics/tracing, add interceptors later (kept minimal here).

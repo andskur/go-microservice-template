@@ -9,14 +9,15 @@ The approach is git-native: add the template as a remote, fetch updates, and mer
 ```bash
 make template-setup   # one-time setup: add remote, fetch, create .template-version
 make template-status  # show sync status and latest template tags
-make template-diff    # show diff vs template/main (or tag)
+make template-diff    # show diff vs template/main
 make template-sync    # merge template/main into current branch
 ```
 
 ### Using a specific template tag
+The Makefile targets always use `template/main`; pass a tag to the script directly:
 ```bash
-make template-diff v1.2.0
-make template-sync v1.2.0
+bash scripts/template-sync.sh diff v1.2.0
+bash scripts/template-sync.sh sync v1.2.0
 ```
 
 ## Files Added for Sync
@@ -46,7 +47,7 @@ This will:
   ```
 - Diff against a specific template tag:
   ```bash
-  make template-diff v1.2.0
+  bash scripts/template-sync.sh diff v1.2.0
   ```
 
 For detailed diffs of specific files, use standard git:
@@ -60,10 +61,10 @@ git diff template/main -- path/to/file
 ```bash
 make template-fetch
 make template-sync           # merges template/main
-make template-sync v1.2.0    # merges a specific tag
+bash scripts/template-sync.sh sync v1.2.0  # merges a specific tag
 ```
 3) If conflicts occur, resolve them manually, then re-run `make template-diff` or `git status` to verify.
-4) On successful merge, `.template-version` is updated automatically with the merged ref and date.
+4) On successful merge, `.template-version` is updated automatically with the merged ref and date (after a conflicted merge, update it manually).
 5) Run tests: `make test` (and optionally `make build`).
 6) Commit with a clear message, e.g., `chore: sync from template v1.2.0`.
 
