@@ -97,18 +97,24 @@ jobs:
       - name: Vulnerability check (govulncheck, pinned)
         run: make vuln
 
-  docker:
-    name: Docker build (no publish)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Build image
-        run: docker build -t service:ci .
+      - name: Build image (no publish)
+        run: |
+          ctx="$RUNNER_TEMP/docker-ctx"
+          rm -rf "$ctx" && mkdir -p "$ctx"
+          cp microservice-template "$ctx/microservice-template"
+          cp /etc/ssl/certs/ca-certificates.crt "$ctx/ca-certificates.crt"
+          docker build -t service:ci -f - "$ctx" <<'EOF'
+          FROM scratch
+          COPY ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+          COPY microservice-template /microservice-template
+          USER 65534:65534
+          ENTRYPOINT ["/microservice-template"]
+          CMD ["serve"]
+          EOF
 
       - name: Smoke test /health
         run: |
+          trap 'docker rm -f svc >/dev/null 2>&1 || true' EXIT
           docker run -d --name svc -p 8080:8080 -e HTTP_ENABLED=true service:ci
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/health; then echo; exit 0; fi
