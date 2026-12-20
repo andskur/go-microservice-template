@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
+	github.com/getsentry/sentry-go v0.50.1
 	github.com/go-openapi/errors v0.22.9
 	github.com/go-openapi/loads v0.25.4
 	github.com/go-openapi/runtime v0.33.5

@@ -7,16 +7,18 @@ import (
 	proto "microservice-template/api/proto/userservice"
 	"microservice-template/config"
 	"microservice-template/internal/grpc/handlers"
+	"microservice-template/internal/reporter"
 	"microservice-template/internal/service"
 	"microservice-template/pkg/logger"
 )
 
 // Module implements module.Module interface for gRPC server.
 type Module struct {
-	config  *config.GRPCConfig
-	service service.IService
-	server  *Server
-	failed  chan error
+	config   *config.GRPCConfig
+	service  service.IService
+	server   *Server
+	failed   chan error
+	reporter reporter.ErrorReporter
 }
 
 // NewModule creates a new gRPC module instance.
@@ -25,6 +27,12 @@ func NewModule(cfg *config.GRPCConfig, svc service.IService) *Module {
 		config:  cfg,
 		service: svc,
 	}
+}
+
+// SetErrorReporter sets the reporter for panics recovered in handlers
+// (optional; nil = not reported). Must be called before Init.
+func (m *Module) SetErrorReporter(rep reporter.ErrorReporter) {
+	m.reporter = rep
 }
 
 // Name returns the module identifier.
@@ -36,7 +44,7 @@ func (m *Module) Name() string {
 func (m *Module) Init(_ context.Context) error {
 	logger.Log().Infof("initializing %s module on %s:%d", m.Name(), m.config.Host, m.config.Port)
 
-	server, err := NewServer(m.config)
+	server, err := NewServer(m.config, m.reporter)
 	if err != nil {
 		return fmt.Errorf("create grpc server: %w", err)
 	}

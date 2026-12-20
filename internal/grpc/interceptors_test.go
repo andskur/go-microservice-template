@@ -53,7 +53,7 @@ func TestLoggingInterceptor_Error(t *testing.T) {
 func TestRecoveryInterceptor_NoPanic(t *testing.T) {
 	t.Parallel()
 
-	interceptor := recoveryInterceptor()
+	interceptor := recoveryInterceptor(nil)
 
 	handler := func(_ context.Context, _ interface{}) (interface{}, error) {
 		return "ok", nil
@@ -71,7 +71,7 @@ func TestRecoveryInterceptor_NoPanic(t *testing.T) {
 func TestRecoveryInterceptor_Panic(t *testing.T) {
 	t.Parallel()
 
-	interceptor := recoveryInterceptor()
+	interceptor := recoveryInterceptor(nil)
 
 	handler := func(_ context.Context, _ interface{}) (interface{}, error) {
 		panic("boom")
@@ -91,7 +91,8 @@ func TestRecoveryInterceptor_Panic(t *testing.T) {
 		t.Fatalf("expected Internal code, got %v", st.Code())
 	}
 
-	if st.Message() == "" {
-		t.Fatalf("expected non-empty error message")
+	// The panic value must never reach the caller.
+	if st.Message() != "internal server error" {
+		t.Fatalf("message = %q, want fixed %q", st.Message(), "internal server error")
 	}
 }

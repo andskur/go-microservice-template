@@ -205,6 +205,9 @@ type Scheme struct {
 	// NATS configuration for the NATS JetStream module (optional; nil if disabled).
 	NATS *NATSConfig `mapstructure:"nats"`
 
+	// Sentry configuration for error reporting (optional; nil if disabled).
+	Sentry *SentryConfig `mapstructure:"sentry"`
+
 	// Env is the application environment (e.g. prod, dev, local).
 	Env string `mapstructure:"env"`
 }
@@ -303,4 +306,13 @@ type NATSConsumerConfig struct {
 	MaxDeliver    int      `mapstructure:"max_deliver"`     // Max delivery attempts (-1/0 = unlimited)
 	MaxAckPending int      `mapstructure:"max_ack_pending"` // Max unacked messages in flight (0 = server default)
 	Workers       int      `mapstructure:"workers"`         // Concurrent handler goroutines (default 1)
+}
+
+// SentryConfig holds Sentry error reporting settings.
+type SentryConfig struct {
+	DSN              string  `mapstructure:"dsn"`                // Project DSN (required when enabled)
+	Environment      string  `mapstructure:"environment"`        // Environment tag; empty = top-level `env`
+	SampleRate       float64 `mapstructure:"sample_rate"`        // Error event sample rate (0, 1]
+	TracesSampleRate float64 `mapstructure:"traces_sample_rate"` // Transaction sample rate [0, 1]; 0 = off
+	Enabled          bool    `mapstructure:"enabled"`            // Enable Sentry module
 }

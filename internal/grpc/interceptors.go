@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"microservice-template/internal/reporter"
 	"microservice-template/pkg/logger"
 )
 
@@ -37,18 +38,28 @@ func loggingInterceptor() grpc.UnaryServerInterceptor {
 	}
 }
 
-// recoveryInterceptor recovers from panics in gRPC handlers and returns an Internal error.
-func recoveryInterceptor() grpc.UnaryServerInterceptor {
+// recoveryInterceptor recovers from panics in gRPC handlers, reports them to
+// rep (nil = not reported) and returns an Internal error.
+func recoveryInterceptor(rep reporter.ErrorReporter) grpc.UnaryServerInterceptor {
+	rep = reporter.OrNop(rep)
+
 	return func(
 		ctx context.Context,
 		req interface{},
-		_ *grpc.UnaryServerInfo,
+		info *grpc.UnaryServerInfo,
 		handler grpc.UnaryHandler,
 	) (resp interface{}, err error) {
+		ctx = reporter.WithScope(ctx)
+		reporter.SetTag(ctx, "transport", "grpc")
+		if info != nil {
+			reporter.SetTag(ctx, "grpc.method", info.FullMethod)
+		}
+
 		defer func() {
 			if r := recover(); r != nil {
 				logger.Log().Errorf("grpc panic recovered: %v\n%s", r, debug.Stack())
-				err = status.Errorf(codes.Internal, "internal server error: %v", r)
+				rep.Recover(ctx, r)
+				err = status.Error(codes.Internal, "internal server error")
 			}
 		}()
 

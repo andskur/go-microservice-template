@@ -109,7 +109,7 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Module implementation: `internal/grpc/` (Init/Start/Stop/HealthCheck).
 - Handler registration is uncommented in `internal/grpc/module.go` (`registerHandlers`).
 - Health: standard `grpc.health.v1` service registered automatically.
-- Middleware: logging + recovery (no Sentry). Logging at Info for requests, Error for failures.
+- Middleware: logging + recovery (panics reported via the optional Sentry module). Logging at Info for requests, Error for failures.
 - Proto conversions live in `internal/grpc/` (keep models free of proto deps).
 - The bundled example API is `api/proto/userservice` (imported as `<module>/api/proto/userservice`). Shared protocols are added under `protocols/` via subtree and generated with a `go_package_prefix` override (`buf.gen.yaml`) so they import as `<module>/protocols/...`.
 
@@ -254,13 +254,13 @@ No other AGENTS.md or Cursor/Copilot rules found.
 - Claims stored in request context; retrieve with `auth.GetUserID(r)`, `auth.GetEmail(r)`, `auth.IsAdmin(r)`.
 
 ### HTTP Middleware
-- Recovery: catch panics, log stack trace, return 500.
+- Recovery: catch panics, log stack trace, report to the `ErrorReporter` (Sentry, optional), return 500.
 - Logger: log request method, path, duration, status code; Info for 2xx/3xx, Error for 4xx/5xx.
 - CORS: configurable origins/methods/headers via `http.cors.*` config; preflight support.
 - RateLimit backends: `http.rate_limit.backend` = `memory` (default, per replica) or `redis` (shared; GCRA Lua script via the Redis module client, keys prefixed `http.rate_limit.redis.key_prefix`, default `rl:`; `redis.enabled` required, validated in Init). `http.rate_limit.fail_open` (default true) allows on Redis errors, else 503. HTTP `HealthCheck` never checks Redis (readiness reflects the pod; the redis module reports Redis). Code: `middlewares.NewRateLimiter` (`rate_limit*.go`).
 - Rate limit keys: per client IP and optional session id (`http.rate_limit.session.header|cookie`, both must allow) in the middleware (before auth), plus per user ID after auth via an `APIAuthorizer` wrapper (`internal/http/ratelimit.go`, 429/503 as go-openapi errors). Keys include the route: `http.rate_limit.routes.<name>` matched by `match: "METHOD /swagger/path"` or operationId; unlisted routes share the default `requests_per_sec`/`burst`. Register operationIds in `config.RateLimitRoutes()` so env vars bind. 429 sets `Retry-After`; `X-RateLimit-Limit`/`-Remaining` on limited responses.
 - Client IP: `internal/http/clientip` (reusable `Resolver`): TCP peer by default; `http.rate_limit.client_ip_header` (default empty; e.g. `Ali-Cdn-Real-Ip`, set explicitly only when the proxy overwrites it) only when the peer is in `http.rate_limit.trusted_proxies`; `X-Forwarded-For` (right-most untrusted hop) only with `http.rate_limit.trust_forwarded_for=true`. `trusted_proxies` without a header or `trust_forwarded_for` fails Init. Idle memory limiters evicted after `http.rate_limit.idle_ttl` once their bucket has refilled; health endpoints exempt.
-- Chain with justinas/alice: `alice.New(Recovery(), Logger(), CORS(), RateLimit()).Then(handler)`.
+- Chain with justinas/alice: `alice.New(Recovery(reporter), Logger(), CORS(), RateLimit()).Then(handler)`.
 - Add new middleware in `internal/http/middlewares/`; register in module's `setupRoutes()`.
 
 ### HTTP Testing
@@ -369,6 +369,19 @@ websocket:
 - Readiness = the pod's own state. Never make a module's `HealthCheck` depend on a peer service (gRPC clients report healthy unless shut down). For a dependency whose outage the pod tolerates (fail-open cache), implement `ReadinessExempter` (`ReadinessExempt() bool`) or list the module in `health.readiness_exempt`.
 - JSON bodies hold per-module status only; never put error text or secrets in them.
 - Not part of the Kubernetes Service; only the kubelet talks to it. WebSocket defaults to 8082 so the two never clash.
+
+### Sentry Module
+- Optional; enabled via `sentry.enabled=true` (`SENTRY_ENABLED`). Config struct: `config.SentryConfig` (`sentry.*` keys), defaults in `config/init.go`.
+- Keys: `sentry.dsn` (required when enabled), `sentry.environment` (empty = `env`), `sentry.sample_rate` (default 1.0, `(0,1]`), `sentry.traces_sample_rate` (default 0; errors only, tracing is OpenTelemetry's job).
+- Module implementation: `internal/sentry/` (own `Hub`, no global SDK state); registered and initialized right after the health port in `registerModules` (`app.registerSentry`), so it stops after every module but the health port and flushes events in `Stop` within the shutdown ctx.
+- Readiness: `HealthCheck` only checks that the client is initialized (never calls the Sentry API), so a Sentry outage never fails `/ready`.
+- Release = `pkg/version` tag (ldflags; `vX.Y.Z` from the release workflow, same as the image tag).
+- Abstraction: `internal/reporter.ErrorReporter` (`CaptureException(ctx, err)`, `Recover(ctx, recovered)`); `reporter.Nop`/`OrNop` when disabled. Never call the Sentry SDK directly from other packages.
+- Wiring: `module.Manager.SetErrorReporter` (runtime failures, Start/Stop errors), `http.Module.SetErrorReporter` (Recovery middleware), `grpc.Module.SetErrorReporter` (recovery interceptor), `nats.Module.SetErrorReporter` (handler panics, type only, tags `nats.stream`/`nats.durable`); init errors captured in `App.Init`.
+- Request scope: recovery handlers attach `reporter.WithScope(ctx)`; inner layers add data with `reporter.SetUserID`/`reporter.SetTag` (HTTP sets the user ID from the JWT principal in `APIAuthorizer`). Only an opaque user ID, never email/name.
+- Privacy: SDK data collection disabled (`SendDefaultPII` off); `BeforeSend` and `BeforeSendTransaction` drop request bodies, cookies, headers, query strings, URL userinfo and breadcrumbs (also disabled via `BeforeBreadcrumb`) and reduce the user to its ID. `Recover` sends errors/strings as is and other panic values as their type only. `http.path` is the swagger route template (`reportedRoute` in `internal/http/module.go`). gRPC recovery returns a fixed `internal server error`.
+- Error messages and panic strings are sent as is: never put personal data or user input in them (wrap with IDs). Services redact via `sentrymod.WithEventFilter(fn)` options to `NewModule` in `registerSentry`; filters run after the scrubber and may rewrite or drop (return nil) events.
+- Testing: `internal/reporter/reportertest.Recorder` for components; `internal/sentry` tests use a fake `sentry.Transport`.
 
 ### Repository Layer with Bun
 - Uses Bun (`github.com/uptrace/bun`) with the native `pgdriver` + `pgdialect`; go-pg is no longer used.

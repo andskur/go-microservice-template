@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"microservice-template/config"
+	"microservice-template/internal/reporter"
 	"microservice-template/pkg/logger"
 )
 
@@ -24,6 +25,7 @@ const defaultPingTimeout = 5 * time.Second
 // Module implements module.Module for NATS JetStream.
 type Module struct {
 	runCtx      context.Context
+	reporter    reporter.ErrorReporter // handler panics; nil = not reported
 	config      *config.NATSConfig
 	nc          *natsgo.Conn
 	js          jetstream.JetStream
@@ -48,6 +50,14 @@ func NewModule(cfg *config.NATSConfig) *Module {
 		consumers: make(map[string]jetstream.Consumer),
 		workers:   make(map[string]int),
 	}
+}
+
+// SetErrorReporter sets the reporter for handler panics (optional; nil = not
+// reported). Must be called before Start.
+func (m *Module) SetErrorReporter(rep reporter.ErrorReporter) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reporter = rep
 }
 
 // Name returns the module identifier.

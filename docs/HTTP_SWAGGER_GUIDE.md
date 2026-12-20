@@ -551,12 +551,12 @@ func UserFromAPI(apiUser *apimodels.User) *models.User {
 Middleware is applied in order (alice chain):
 
 ```go
-Recovery() → Logger() → Cors() → RateLimit() → Handler
+Recovery(reporter) → Logger() → Cors() → RateLimit() → Handler
 ```
 
 ### Recovery Middleware
 
-Catches panics and returns 500 errors:
+Catches panics, reports them to the optional error reporter (Sentry, see README) and returns 500 errors:
 
 ```go
 // Automatically logs stack traces

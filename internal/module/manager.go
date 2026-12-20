@@ -6,11 +6,13 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"microservice-template/internal/reporter"
 	"microservice-template/pkg/logger"
 )
 
 // Manager orchestrates the lifecycle of registered modules.
 type Manager struct {
+	reporter reporter.ErrorReporter
 	fatal    chan error
 	modules  []Module
 	mu       sync.RWMutex
@@ -20,9 +22,27 @@ type Manager struct {
 // NewManager creates a new module manager.
 func NewManager() *Manager {
 	return &Manager{
-		modules: make([]Module, 0),
-		fatal:   make(chan error, 1),
+		modules:  make([]Module, 0),
+		fatal:    make(chan error, 1),
+		reporter: reporter.Nop{},
 	}
+}
+
+// SetErrorReporter sets the reporter for module failures (runtime failures,
+// start and stop errors). nil disables reporting.
+func (m *Manager) SetErrorReporter(rep reporter.ErrorReporter) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.reporter = reporter.OrNop(rep)
+}
+
+// errorReporter returns the configured reporter.
+func (m *Manager) errorReporter() reporter.ErrorReporter {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	return m.reporter
 }
 
 // Fatal delivers the first fatal runtime error reported by a started module
@@ -32,14 +52,19 @@ func (m *Manager) Fatal() <-chan error {
 }
 
 // watch forwards a module's runtime failures to the fatal channel.
-func (m *Manager) watch(mod Module, f Failer) {
+func (m *Manager) watch(ctx context.Context, mod Module, f Failer) {
+	// Report with a context that outlives shutdown of the start context.
+	ctx = context.WithoutCancel(ctx)
+
 	for err := range f.Failed() {
 		if err == nil {
 			continue
 		}
 		logger.Log().Errorf("module %s failed: %v", mod.Name(), err)
+		fatal := fmt.Errorf("module %s failed: %w", mod.Name(), err)
+		m.errorReporter().CaptureException(ctx, fatal)
 		select {
-		case m.fatal <- fmt.Errorf("module %s failed: %w", mod.Name(), err):
+		case m.fatal <- fatal:
 		default: // a fatal error is already pending
 		}
 	}
@@ -80,10 +105,12 @@ func (m *Manager) StartAll(ctx context.Context) error {
 	for _, mod := range m.modules {
 		logger.Log().Infof("starting module: %s", mod.Name())
 		if err := mod.Start(ctx); err != nil {
-			return fmt.Errorf("failed to start module %s: %w", mod.Name(), err)
+			err = fmt.Errorf("failed to start module %s: %w", mod.Name(), err)
+			m.reporter.CaptureException(ctx, err)
+			return err
 		}
 		if f, ok := mod.(Failer); ok {
-			go m.watch(mod, f)
+			go m.watch(ctx, mod, f)
 		}
 	}
 
@@ -121,6 +148,7 @@ func (m *Manager) StopAll(ctx context.Context) error {
 
 		if err := mod.Stop(ctx); err != nil {
 			logger.Log().Errorf("failed to stop module %s: %v", mod.Name(), err)
+			m.reporter.CaptureException(ctx, fmt.Errorf("failed to stop module %s: %w", mod.Name(), err))
 			if firstError == nil {
 				firstError = err
 			}

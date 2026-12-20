@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 
 	"microservice-template/config"
+	"microservice-template/internal/reporter"
 	"microservice-template/internal/tlsconfig"
 	"microservice-template/pkg/logger"
 )
@@ -28,7 +29,8 @@ type Server struct {
 }
 
 // NewServer creates a new gRPC server instance with configured middleware.
-func NewServer(cfg *config.GRPCConfig) (*Server, error) {
+// Recovered panics are reported to rep (may be nil).
+func NewServer(cfg *config.GRPCConfig, rep reporter.ErrorReporter) (*Server, error) {
 	addr := fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 
 	timeout, err := time.ParseDuration(cfg.Timeout)
@@ -65,7 +67,7 @@ func NewServer(cfg *config.GRPCConfig) (*Server, error) {
 		grpc.ConnectionTimeout(timeout),
 		grpc.ChainUnaryInterceptor(
 			loggingInterceptor(),
-			recoveryInterceptor(),
+			recoveryInterceptor(rep),
 		),
 		grpc.MaxSendMsgSize(cfg.MaxSendMsgSize),
 		grpc.MaxRecvMsgSize(cfg.MaxRecvMsgSize),
