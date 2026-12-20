@@ -3,11 +3,16 @@ package grpc
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"microservice-template/pkg/logger"
 )
 
 func TestLoggingInterceptor_Success(t *testing.T) {
@@ -47,6 +52,44 @@ func TestLoggingInterceptor_Error(t *testing.T) {
 	}
 	if resp != nil {
 		t.Fatalf("expected nil response, got %v", resp)
+	}
+}
+
+// TestLoggingInterceptor_ErrorLogOmitsMessage checks that the error log line
+// carries only the method and status code, never the error text, which may
+// contain user data such as an email address.
+func TestLoggingInterceptor_ErrorLogOmitsMessage(t *testing.T) {
+	hook := logtest.NewLocal(logger.Log().Logger)
+	t.Cleanup(hook.Reset)
+
+	const method = "/test.ErrorLogOmitsMessage"
+	handler := func(_ context.Context, _ interface{}) (interface{}, error) {
+		return nil, status.Error(codes.NotFound, "user with email someone@example.com not found")
+	}
+
+	if _, err := loggingInterceptor()(context.Background(), "req", &grpc.UnaryServerInfo{FullMethod: method}, handler); err == nil {
+		t.Fatal("expected error, got nil")
+	}
+
+	var found bool
+	for _, e := range hook.AllEntries() {
+		if e.Data["method"] != method || e.Level != logrus.ErrorLevel {
+			continue
+		}
+		found = true
+		if e.Data["code"] != codes.NotFound.String() {
+			t.Errorf("code field: got %v, want %s", e.Data["code"], codes.NotFound)
+		}
+		line, err := e.String()
+		if err != nil {
+			t.Fatalf("format entry: %v", err)
+		}
+		if strings.Contains(line, "someone@example.com") {
+			t.Errorf("error log line leaks the error message: %s", line)
+		}
+	}
+	if !found {
+		t.Fatal("no error log entry for the failed call")
 	}
 }
 

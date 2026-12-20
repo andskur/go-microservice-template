@@ -170,3 +170,17 @@ func checkScalarDefaults(t *testing.T, prefix string, typ reflect.Type) {
 		}
 	}
 }
+
+func TestDefaultsLog(t *testing.T) {
+	t.Cleanup(func() { viper.Reset() })
+	viper.Reset()
+
+	setDefaults()
+
+	if got := viper.GetString("log.format"); got != "text" {
+		t.Fatalf("expected log.format default text, got %q", got)
+	}
+	if got := viper.GetString("log.level"); got != "info" {
+		t.Fatalf("expected log.level default info, got %q", got)
+	}
+}

@@ -422,10 +422,10 @@ func (rl *RateLimiter) allowKeys(ctx context.Context, l limit, keys ...string) (
 		res, err := rl.backend.allow(ctx, key, l)
 		if err != nil {
 			if rl.failOpen {
-				rl.logFailure("rate limit backend error, allowing request (fail_open): %v", err)
+				rl.logFailure(ctx, "rate limit backend error, allowing request (fail_open): %v", err)
 				continue
 			}
-			rl.logFailure("rate limit backend error, rejecting request: %v", err)
+			rl.logFailure(ctx, "rate limit backend error, rejecting request: %v", err)
 			return nil, fmt.Errorf("%w: %w", ErrRateLimitUnavailable, err)
 		}
 		if merged == nil {
@@ -464,14 +464,16 @@ func (rl *RateLimiter) allow(ctx context.Context, key string) error {
 }
 
 // logFailure logs at most once per backendFailureLogInterval to avoid
-// flooding the log while the backend is down.
-func (rl *RateLimiter) logFailure(format string, err error) {
+// flooding the log while the backend is down. The entry carries the request
+// context (trace/request ids) but never the rate limit key, which holds the
+// client IP or a session hash.
+func (rl *RateLimiter) logFailure(ctx context.Context, format string, err error) {
 	now := time.Now().UnixNano()
 	last := rl.lastFailureLog.Load()
 	if now-last < int64(backendFailureLogInterval) || !rl.lastFailureLog.CompareAndSwap(last, now) {
 		return
 	}
-	logger.Log().Warnf(format, err)
+	logger.FromContext(ctx).Warnf(format, err)
 }
 
 func writeJSONError(w http.ResponseWriter, code int, msg string) {
