@@ -2,13 +2,16 @@ package internal
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"microservice-template/config"
 	healthmod "microservice-template/internal/health"
 	httpmod "microservice-template/internal/http"
+	"microservice-template/internal/module"
 )
 
 // stopRecorder is registered last, so it stops first; it records what the
@@ -42,15 +45,7 @@ func TestApp_HealthPortLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.config.Health = &config.HealthConfig{Enabled: true, Host: "127.0.0.1", Port: 0, ShutdownDelay: "500ms"}
-	app.config.HTTP = &config.HTTPConfig{
-		Enabled:   true,
-		Host:      "127.0.0.1",
-		Port:      0,
-		Timeout:   "5s",
-		MockAuth:  true,
-		CORS:      &config.CORSConfig{Enabled: false},
-		RateLimit: &config.RateLimitConfig{Enabled: false},
-	}
+	app.config.HTTP = localHTTPConfig()
 	if err := app.Init(); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
@@ -162,4 +157,72 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// The health port and the metrics server run side by side: health registers
+// first, metrics right after it, and a stopped metrics server shows in /ready
+// without taking the pod out of rotation.
+func TestApp_HealthAndMetricsTogether(t *testing.T) {
+	app, err := NewApplication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.config.Health = &config.HealthConfig{Enabled: true, Host: "127.0.0.1", Port: 0, ShutdownDelay: "0s"}
+	app.config.Metrics = &config.MetricsConfig{Enabled: true, Host: "127.0.0.1", Port: 0, Path: "/metrics"}
+	if err := app.Init(); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	mods := app.modules.List()
+	if len(mods) < 2 || mods[0] != app.health || mods[1] != app.metrics {
+		t.Fatalf("want health then metrics registered first, got %v", moduleNames(mods))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		_ = app.Stop()
+	})
+
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 5 * time.Second}
+	ready := func() (int, string) {
+		url := "http://" + app.health.Addr().String() + healthmod.ReadinessPath
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, url, http.NoBody)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Errorf("GET /ready: %v", err)
+			return 0, ""
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+
+	waitForAddr(t, app, metricsAddrOf)
+	waitFor(t, "health port listening", func() bool { return app.health.Addr() != nil })
+	if code, body := ready(); code != http.StatusOK || !strings.Contains(body, `"metrics":"ok"`) {
+		t.Fatalf("/ready with metrics serving: got %d %s", code, body)
+	}
+
+	if err := app.metrics.Stop(context.Background()); err != nil {
+		t.Fatalf("stop metrics: %v", err)
+	}
+	waitFor(t, "metrics reported as exempt", func() bool {
+		_, body := ready()
+		return strings.Contains(body, `"metrics":"failing_exempt"`)
+	})
+	if code, body := ready(); code != http.StatusOK {
+		t.Fatalf("/ready must stay 200 without the metrics server: got %d %s", code, body)
+	}
+}
+
+func moduleNames(mods []module.Module) []string {
+	names := make([]string, 0, len(mods))
+	for _, m := range mods {
+		names = append(names, m.Name())
+	}
+	return names
 }

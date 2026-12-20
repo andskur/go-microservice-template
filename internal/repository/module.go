@@ -253,6 +253,15 @@ func pingDB(ctx context.Context, db bun.IDB) error {
 	return nil
 }
 
+// SQLDB returns the underlying database/sql handle (for pool stats metrics),
+// or nil before Init.
+func (m *Module) SQLDB() *sql.DB {
+	if m.db == nil {
+		return nil
+	}
+	return m.db.DB
+}
+
 // Repository returns the repository instance.
 // This is used by other parts of the application (e.g., Service layer).
 func (m *Module) Repository() IRepository {

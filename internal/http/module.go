@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-openapi/loads"
+	"github.com/go-openapi/runtime/middleware"
 	"github.com/justinas/alice"
 	goredis "github.com/redis/go-redis/v9"
 
@@ -23,6 +24,7 @@ import (
 	"microservice-template/internal/http/middlewares"
 	httpserver "microservice-template/internal/http/server"
 	"microservice-template/internal/http/server/operations"
+	"microservice-template/internal/metrics"
 	"microservice-template/internal/service"
 	"microservice-template/pkg/logger"
 )
@@ -42,6 +44,7 @@ type Module struct {
 	grpcClient  grpcclient.IClient
 	redis       goredis.UniversalClient // optional; nil when redis.enabled=false
 	healthCheck handlers.HealthChecker
+	metrics     *metrics.HTTPMetrics
 	api         *operations.MicroserviceTemplateAPIAPI
 	handler     http.Handler
 	auth        *auth.Auth
@@ -82,6 +85,12 @@ func NewModule(cfg *config.HTTPConfig, svc service.IService, grpcClient grpcclie
 // Must be called before Init.
 func (m *Module) SetHealthChecker(fn handlers.HealthChecker) {
 	m.healthCheck = fn
+}
+
+// SetMetrics sets the HTTP instrumentation (nil = metrics disabled, no-op).
+// Must be called before Init.
+func (m *Module) SetMetrics(hm *metrics.HTTPMetrics) {
+	m.metrics = hm
 }
 
 // Name returns the module identifier.
@@ -223,8 +232,9 @@ func (m *Module) initAPI() error {
 		api.ServeError = serveErrorWithRetryAfter(api.ServeError)
 	}
 
-	// Build middleware chain
+	// Build middleware chain (Metrics outermost so recovered panics count as 500)
 	m.handler = alice.New(
+		middlewares.Metrics(m.metrics, routeTemplate(api.Context())),
 		middlewares.Recovery(),
 		middlewares.Logger(),
 		middlewares.Cors(m.config.CORS),
@@ -234,6 +244,21 @@ func (m *Module) initAPI() error {
 	m.api = api
 
 	return nil
+}
+
+// routeTemplate resolves the swagger route template of a request (e.g.
+// /api/v1/users/{email}) so metrics labels stay bounded regardless of IDs in
+// paths. The unversioned health alias keeps its own label.
+func routeTemplate(apiCtx *middleware.Context) middlewares.RouteFunc {
+	return func(r *http.Request) string {
+		if r.URL.Path == HealthAliasPath {
+			return HealthAliasPath
+		}
+		if route, ok := apiCtx.LookupRoute(r); ok {
+			return route.PathPattern // includes the base path
+		}
+		return metrics.UnmatchedRoute
+	}
 }
 
 // initServer initializes the HTTP server.

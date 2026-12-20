@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	grpcprom "github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/keepalive"
@@ -30,10 +31,11 @@ var ErrNotInitialized = errors.New("grpc client not initialized")
 
 // Module implements module.Module for one named gRPC client connection.
 type Module struct {
-	config *config.GRPCClientConfig
-	conn   *grpc.ClientConn
-	name   string
-	mu     sync.RWMutex
+	config  *config.GRPCClientConfig
+	conn    *grpc.ClientConn
+	metrics *grpcprom.ClientMetrics // nil = metrics disabled
+	name    string
+	mu      sync.RWMutex
 }
 
 // NewModule creates the module for the client called name.
@@ -52,6 +54,14 @@ func (m *Module) Name() string {
 // ClientName returns the configured client name (the `<name>` in grpc_clients.<name>).
 func (m *Module) ClientName() string {
 	return m.name
+}
+
+// SetMetrics sets the per-method client metrics for this client (nil = metrics
+// disabled). Must be called before Init.
+func (m *Module) SetMetrics(cm *grpcprom.ClientMetrics) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.metrics = cm
 }
 
 // Init creates the client connection. grpc.NewClient does not connect yet: the
@@ -80,6 +90,14 @@ func (m *Module) Init(ctx context.Context) error {
 	opts, err := dialOptions(m.config)
 	if err != nil {
 		return fmt.Errorf("%s: %w", m.Name(), err)
+	}
+	if m.metrics != nil {
+		// Outermost interceptors, so the recorded latency and code include the
+		// per-call timeout (a capped call is counted as DeadlineExceeded).
+		opts = append([]grpc.DialOption{
+			grpc.WithChainUnaryInterceptor(m.metrics.UnaryClientInterceptor()),
+			grpc.WithChainStreamInterceptor(m.metrics.StreamClientInterceptor()),
+		}, opts...)
 	}
 
 	conn, err := grpc.NewClient(m.config.Address, opts...)

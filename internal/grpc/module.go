@@ -4,6 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	grpcprom "github.com/grpc-ecosystem/go-grpc-middleware/providers/prometheus"
+	"google.golang.org/grpc"
+
 	proto "microservice-template/api/proto/userservice"
 	"microservice-template/config"
 	"microservice-template/internal/grpc/handlers"
@@ -16,6 +19,7 @@ type Module struct {
 	config  *config.GRPCConfig
 	service service.IService
 	server  *Server
+	metrics *grpcprom.ServerMetrics
 	failed  chan error
 }
 
@@ -27,6 +31,12 @@ func NewModule(cfg *config.GRPCConfig, svc service.IService) *Module {
 	}
 }
 
+// SetMetrics sets the per-method server metrics (nil = metrics disabled).
+// Must be called before Init.
+func (m *Module) SetMetrics(sm *grpcprom.ServerMetrics) {
+	m.metrics = sm
+}
+
 // Name returns the module identifier.
 func (m *Module) Name() string {
 	return "grpc"
@@ -36,7 +46,15 @@ func (m *Module) Name() string {
 func (m *Module) Init(_ context.Context) error {
 	logger.Log().Infof("initializing %s module on %s:%d", m.Name(), m.config.Host, m.config.Port)
 
-	server, err := NewServer(m.config)
+	var opts []grpc.ServerOption
+	if m.metrics != nil {
+		opts = append(opts,
+			grpc.ChainUnaryInterceptor(m.metrics.UnaryServerInterceptor()),
+			grpc.ChainStreamInterceptor(m.metrics.StreamServerInterceptor()),
+		)
+	}
+
+	server, err := NewServer(m.config, opts...)
 	if err != nil {
 		return fmt.Errorf("create grpc server: %w", err)
 	}
@@ -48,6 +66,11 @@ func (m *Module) Init(_ context.Context) error {
 
 	if err := m.registerHandlers(); err != nil {
 		return fmt.Errorf("register handlers: %w", err)
+	}
+
+	if m.metrics != nil {
+		// Pre-populate per-method series with zero values for all registered services.
+		m.metrics.InitializeMetrics(m.server.Server())
 	}
 
 	logger.Log().Infof("%s module initialized successfully", m.Name())

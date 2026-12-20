@@ -22,6 +22,11 @@ func (rw *responseWriter) WriteHeader(code int) {
 	rw.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap exposes the underlying writer to http.ResponseController.
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
 // Logger middleware logs HTTP requests and responses.
 func Logger() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
